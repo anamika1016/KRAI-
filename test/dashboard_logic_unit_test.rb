@@ -3,6 +3,31 @@ require "minitest/autorun"
 require "ostruct"
 
 class DashboardLogicUnitTest < Minitest::Test
+  def test_other_indicator_cards_and_list_respect_to_mapping
+    targets = ["hinganghat-ics", "sausar-ics"].each_with_index.map do |ics, index|
+      OpenStruct.new(id: index + 1, ics_id: ics, fco_name: "Sausar", month_name: "November",
+        main_activity_name: "Inspection", activity_name: "Check", target_quantity: 125)
+    end
+    [nil, [], ["hinganghat-ics"]].each do |mapped_ics|
+      c = controller(month: "November", fcoc: "FCO-C Sausar", to_name: "TO-Hinganghat")
+      c.instance_variable_set(:@dashboard_month_filter_value, "November")
+      c.define_singleton_method(:dashboard_to_mapped_ics_ids) { |*_| mapped_ics }
+      c.define_singleton_method(:dashboard_target_mappings) { targets }
+      c.define_singleton_method(:jeevika_jankar_main_activity_settings) { [] }
+      c.define_singleton_method(:jeevika_jankar_sub_activity_settings) { |_| [] }
+      c.define_singleton_method(:jeevika_jankar_activity_setting_for) { |*_| { main_activity_type: "Other" } }
+      c.define_singleton_method(:approved_other_target_achievement_index) { |**_| {} }
+      c.define_singleton_method(:vrp_target_completed_quantity) { |*_, **_| 25 }
+      c.define_singleton_method(:dashboard_fco_names) { ["Sausar"] }
+
+      rows = c.send(:dashboard_other_mapping_progress_rows)
+      assert_equal(mapped_ics.present? ? ["1"] : [], rows.map { |row| row["target_mapping_id"] })
+      totals = c.send(:dashboard_other_activity_totals)
+      assert_equal(mapped_ics.present? ? 125 : 0, totals[:mapped_farmer])
+      assert_equal(mapped_ics.present? ? 25 : 0, totals[:achievement_farmer])
+    end
+  end
+
   def test_agronomist_all_months_rolls_up_assigned_fco_and_preserves_monthly_scope
     owned = OpenStruct.new(id: 1, fcoc: "FCO-C Turekela")
     colleague = OpenStruct.new(id: 2, fcoc: "Turekela")

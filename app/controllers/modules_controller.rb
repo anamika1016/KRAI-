@@ -2506,11 +2506,18 @@ class ModulesController < ApplicationController
     sub_settings = jeevika_jankar_sub_activity_settings(settings)
     month = normalize_dashboard_text(@dashboard_month_filter_value)
     fco = dashboard_filter_param(:fcoc, :fco).presence || @dashboard_fcoc_filter_value
+    to_value = @dashboard_to_filter_value.presence || dashboard_filter_param(:to_name, :to) || dashboard_user_sub_office_to_value
+    to_ics_ids = Array(dashboard_to_mapped_ics_ids(fco, to_value)) if to_value.present?
+    # A selected TO must never inherit the whole FCO's Other targets when it
+    # has no ICS mapping. The cards and View List share this scope.
+    return [] if to_value.present? && to_ics_ids.empty?
+
     targets = dashboard_target_mappings.select do |target|
       setting = jeevika_jankar_activity_setting_for(target, settings, sub_settings)
       next false unless normalize_dashboard_text(setting&.dig(:main_activity_type)) == "other"
       next false if month.present? && normalize_dashboard_text(target.month_name) != month
       next false if fco.present? && dashboard_bare_fco_name(target.fco_name) != dashboard_bare_fco_name(fco)
+      next false if to_value.present? && !to_ics_ids.include?(normalize_dashboard_text(target.ics_id))
 
       true
     end
