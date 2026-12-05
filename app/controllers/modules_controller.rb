@@ -12440,7 +12440,14 @@ class ModulesController < ApplicationController
 
   def respond_bill_approval_success(record, message)
     respond_to do |format|
-      format.html { redirect_to module_path("jeevika-jankar-bill-list", view_id: record.id), notice: message }
+      format.html do
+        destination = if params[:return_to] == "pending_approval_list"
+          module_path("jeevika-jankar-pending-bill-list")
+        else
+          module_path("jeevika-jankar-bill-list", view_id: record.id)
+        end
+        redirect_to destination, notice: message
+      end
       format.json do
         render json: {
           ok: true,

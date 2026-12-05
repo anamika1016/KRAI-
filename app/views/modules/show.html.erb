@@ -2270,6 +2270,7 @@
             <h2 data-approval-modal-title>Approval Remarks</h2>
             <button type="button" data-close-approval-modal aria-label="Close">×</button>
           </div>
+          <%= hidden_field_tag :return_to, "pending_approval_list" %>
           <label for="pending_bill_list_approval_modal_remarks">Remarks</label>
           <textarea id="pending_bill_list_approval_modal_remarks" name="remarks" rows="4" placeholder="Enter remarks" required></textarea>
           <div class="approval-modal-actions">

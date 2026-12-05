@@ -70,11 +70,14 @@ class JeevikaJankarPendingBillListTest < ActionDispatch::IntegrationTest
     assert_includes response.body, approve_bill_module_record_path("jeevika-jankar-bill-list", bill)
     assert_includes response.body, reject_bill_module_record_path("jeevika-jankar-bill-list", bill)
 
-    patch approve_bill_module_record_path("jeevika-jankar-bill-list", bill), params: { remarks: "Looks good" }
+    assert_select "form[data-approval-modal-form] input[name='return_to'][value='pending_approval_list']"
+
+    patch approve_bill_module_record_path("jeevika-jankar-bill-list", bill), params: { remarks: "Looks good", return_to: "pending_approval_list" }
+    assert_redirected_to module_path("jeevika-jankar-pending-bill-list")
     bill.reload
     assert_equal "Final Approved", bill.data["status"]
 
-    get module_path("jeevika-jankar-pending-bill-list")
+    follow_redirect!
     assert_response :success
     refute_includes response.body, "QA Pending List VRP"
   end
