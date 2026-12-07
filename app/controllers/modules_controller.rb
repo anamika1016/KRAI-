@@ -17070,7 +17070,10 @@ class ModulesController < ApplicationController
       key = name.to_s.parameterize(separator: "_")
       [key, "#{key}_name", "#{key}_title", "#{key}_code", key.delete_prefix("select_"), "#{key.delete_prefix('select_')}_name"].uniq
     end
-    candidate_keys = (Array(@module&.dig(:fields)).flat_map { |name| keys_for_field.call(name) } + keys_for_field.call(field)).uniq
+    # This dropdown only consumes values for its own field aliases. Combining
+    # every form field here makes common keys such as "name" pull unrelated
+    # rows from the entire module_records table.
+    candidate_keys = keys_for_field.call(field)
     field_candidate_keys = keys_for_field.call(field)
 
     load_options = lambda do

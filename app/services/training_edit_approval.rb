@@ -152,41 +152,36 @@ class TrainingEditApproval
   end
 
   # The Training Form List needs the newest revision for each visible record.
-  # A DISTINCT ON over the whole matching history can still walk many old
-  # revisions. Probe the existing (record_id, id DESC) index once per visible
-  # form instead, preserving the same newest-id selection and summary fields.
+  # Restrict the indexed revision scan to the IDs already present on the list,
+  # then keep the same newest-id selection and summary fields.
   def self.latest_summaries_for_record_ids(record_ids)
     ids = Array(record_ids).filter_map { |id| id.to_s.presence }.uniq
     return [] if ids.empty?
 
     connection = ModuleRecord.connection
-    visible_ids = ids.map { |id| "(#{connection.quote(id)}::text)" }.join(", ")
+    visible_ids = ids.map { |id| connection.quote(id) }.join(", ")
     projection = <<~SQL.squish
       jsonb_strip_nulls(jsonb_build_object(
-        'record_id', revisions.data::jsonb -> 'record_id',
-        'requester_identity', revisions.data::jsonb -> 'requester_identity',
-        'requester', revisions.data::jsonb -> 'requester',
-        'status', revisions.data::jsonb -> 'status',
-        'step', revisions.data::jsonb -> 'step',
-        'approvers', revisions.data::jsonb -> 'approvers',
-        'approver_identities', revisions.data::jsonb -> 'approver_identities',
-        'approval_role', revisions.data::jsonb -> 'approval_role'
+        'record_id', module_records.data::jsonb -> 'record_id',
+        'requester_identity', module_records.data::jsonb -> 'requester_identity',
+        'requester', module_records.data::jsonb -> 'requester',
+        'status', module_records.data::jsonb -> 'status',
+        'step', module_records.data::jsonb -> 'step',
+        'approvers', module_records.data::jsonb -> 'approvers',
+        'approver_identities', module_records.data::jsonb -> 'approver_identities',
+        'approval_role', module_records.data::jsonb -> 'approval_role'
       ))::text AS data
     SQL
+    # A single indexed scan over matching revision IDs avoids one lateral
+    # index probe per visible training form on large lists.
     sql = <<~SQL
-      WITH visible_training_records(record_id) AS (VALUES #{visible_ids})
-      SELECT revisions.id, revisions.module_slug, revisions.created_at,
-             revisions.updated_at, #{projection}
-      FROM visible_training_records visible
-      CROSS JOIN LATERAL (
-        SELECT module_records.id, module_records.module_slug,
-               module_records.created_at, module_records.updated_at, module_records.data
-        FROM module_records
-        WHERE module_records.module_slug = #{connection.quote(SLUG)}
-          AND module_records.data::jsonb ->> 'record_id' = visible.record_id
-        ORDER BY module_records.id DESC
-        LIMIT 1
-      ) revisions
+      SELECT DISTINCT ON (module_records.data::jsonb ->> 'record_id')
+             module_records.id, module_records.module_slug,
+             module_records.created_at, module_records.updated_at, #{projection}
+      FROM module_records
+      WHERE module_records.module_slug = #{connection.quote(SLUG)}
+        AND module_records.data::jsonb ->> 'record_id' = ANY(ARRAY[#{visible_ids}]::text[])
+      ORDER BY module_records.data::jsonb ->> 'record_id', module_records.id DESC
     SQL
 
     ModuleRecord.find_by_sql(sql).each(&:readonly!)
@@ -199,15 +194,14 @@ class TrainingEditApproval
     if pending_only
       scope = scope.where("data::jsonb ->> 'status' = 'Pending'")
     end
-    unless actor["user_type"].to_s.casecmp("admin").zero?
-      # The approval list displays every status, but only revisions visible to
-      # this actor. Resolve each indexed identity path separately before
-      # projecting JSON, rather than forcing PostgreSQL to scan the revision
-      # history through one large OR expression. Keep the Ruby visible? check
-      # below as the final guard.
-      scope = visible_revision_scope(scope, actor, include_pending_legacy_routing: true)
+    summaries = if actor["user_type"].to_s.casecmp("admin").zero?
+      summary_scope(scope).order(id: :desc).to_a
+    else
+      # Project visible rows through their indexed identity paths directly.
+      # This avoids materializing a potentially huge ID array in Ruby and
+      # sending it back as one large `WHERE id IN (...)` query.
+      visible_revision_summary_rows(scope, actor, include_pending_legacy_routing: true)
     end
-    summaries = summary_scope(scope).order(id: :desc).to_a
     legacy_routing_ids = summaries.filter_map do |summary|
       summary.id if summary.data["status"] == "Pending" && summary.data["approval_role"] != "agronomist"
     end
@@ -295,6 +289,37 @@ class TrainingEditApproval
     end
 
     scope.where(id: ids.uniq)
+  end
+
+  def self.visible_revision_summary_rows(scope, actor, include_pending_legacy_routing: false)
+    aliases = actor_usernames(actor)
+    actor_identity = identity(actor)
+    candidate_scopes = [
+      scope.where("data::jsonb ->> 'requester_identity' = ?", actor_identity),
+      scope.where("data::jsonb -> 'approver_identities' ? :training_actor_identity",
+        training_actor_identity: actor_identity)
+    ]
+
+    if aliases.any?
+      legacy_identity_empty = <<~SQL.squish
+        data::jsonb -> 'approver_identities' IS NULL
+        OR data::jsonb -> 'approver_identities' IN (
+          'null'::jsonb, '""'::jsonb, '[]'::jsonb, '{}'::jsonb, 'false'::jsonb
+        )
+      SQL
+      candidate_scopes << scope.where("(#{legacy_identity_empty})")
+        .where(legacy_approver_match_sql(aliases), training_approver_aliases: aliases)
+    end
+
+    if include_pending_legacy_routing
+      candidate_scopes << scope.where("data::jsonb ->> 'status' = 'Pending'")
+        .where("COALESCE(data::jsonb ->> 'approval_role', '') <> 'agronomist'")
+    end
+
+    candidate_scopes.flat_map { |candidate_scope| summary_scope(candidate_scope).to_a }
+      .uniq(&:id)
+      .sort_by(&:id)
+      .reverse
   end
 
   def self.legacy_approver_match_sql(aliases, normalized_approver: nil)
