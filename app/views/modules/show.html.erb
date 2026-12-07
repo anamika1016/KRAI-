@@ -2009,24 +2009,8 @@
     <% default_bill_month = recent_month %>
     <% bill_months = (bill_months + Array(@bill_list_master_months) + [default_bill_month, params[:bill_month].presence_in(Date::MONTHNAMES.compact)]).compact_blank.map(&:strip).uniq { |month| month.downcase } %>
     <% bill_months.sort_by! { |month| Date::MONTHNAMES.index { |name| name.to_s.casecmp(month.to_s).zero? } || 99 } %>
-    <% selected_bill_status = params[:bill_status].presence_in(["pending", "final-approved", "rejected"]) || "pending" %>
     <% selected_record_state = params[:record_state].presence_in(["Active", "Inactive"]) %>
-    <% dashboard_status_link = params[:bill_status].present? || params[:record_state].present? %>
-    <% selected_bill_month = params[:bill_month].presence || (dashboard_status_link ? nil : default_bill_month) %>
-    <% bill_records = @records %>
-    <% if @jeevika_bill_user_filters || params[:bill_month].present? || params[:bill_status].present? || params[:record_state].present? %>
-      <% bill_records = bill_records.select { |record| selected_bill_month.blank? || selected_bill_month == "all" || (record.data["bill_month"].presence || "-").to_s.strip.casecmp(selected_bill_month.to_s.strip).zero? } %>
-      <% bill_records = bill_records.select do |record|
-        row_status = jeevika_bill_status_label(record).to_s.downcase
-        case selected_bill_status
-        when "final-approved" then row_status.include?("final approved")
-        when "rejected" then row_status.include?("rejected")
-        else row_status.include?("pending") || row_status.include?("not sent for approval")
-        end
-      end %>
-      <% bill_records = bill_records.select { |record| selected_record_state.blank? || (record.data["record_state"].presence || "Active").to_s.casecmp(selected_record_state).zero? } %>
-    <% end %>
-    <% bill_rows = jeevika_bill_rows(bill_records) %>
+    <% bill_rows = jeevika_bill_rows(@bill_list_records_for_rows || @records) %>
     <section class="module-card list-only-card">
       <div class="module-card-header list-title-header">
         <h2>Jeevika Jankar Bill List</h2>
@@ -2321,14 +2305,6 @@
           <% end %>
         </div>
       </div>
-
-      <% if @slug == "training-form-list" && @module_records_screen_limited %>
-        <div class="app-notice" style="margin-bottom: 12px;">
-          Showing the latest <%= number_with_delimiter(ModulesController::SCREEN_RECORD_LIMIT) %> of <%= number_with_delimiter(@module_records_total_count) %> records for faster loading.
-          <%= link_to "Show all (slower)", url_for(request.query_parameters.merge(all: 1)), data: { turbo: false } %>
-          · use <strong>Export</strong> for the complete list.
-        </div>
-      <% end %>
 
       <div class="table-shell">
         <% fast_open_list_table = ["training-form-list", "jeevika-jankar-bill-list", "jeevika-jankar-payment-list", "seed-distribution-target-list", "papl360-target-list", "other-target-list"].include?(@slug) %>

@@ -1272,9 +1272,15 @@ class ModulesController < ApplicationController
     selected_week = selected_week_param.to_i if selected_week_param.present?
     selected_week = nil unless (1..4).include?(selected_week)
     selected_status = normalize_training_participation_status(params[:status]) || "green"
-    training_records = dashboard_training_participation_records(month_name: selected_month, main_activity_name: selected_main_activity, sub_activity_name: selected_sub_activity, fcoc_name: selected_fcoc)
-    training_records = training_records.select { |record| training_record_week_number(record) == selected_week } if selected_week.present?
-    if selected_training_method.present?
+    record_backed_status = %w[training_unique].include?(selected_status) ||
+      !(%w[unique mapped no_activity no_training_mapping no_training training_mapped_no_entry no_entry red total_red pending yellow only_1_training 1_training green 1_plus_trainings more_than_1 completed_map pending_achievement total].include?(selected_status))
+    training_records = if record_backed_status
+      dashboard_training_participation_records(month_name: selected_month, main_activity_name: selected_main_activity, sub_activity_name: selected_sub_activity, fcoc_name: selected_fcoc)
+    else
+      []
+    end
+    training_records = training_records.select { |record| training_record_week_number(record) == selected_week } if selected_week.present? && training_records.any?
+    if selected_training_method.present? && training_records.any?
       training_records = training_records.select do |record|
         normalize_dashboard_text(record.data["training_method"]) == normalize_dashboard_text(selected_training_method)
       end
@@ -1286,12 +1292,12 @@ class ModulesController < ApplicationController
       sub_activity_name: selected_sub_activity
     )
     participation_targets = training_participation_targets_for_week(participation_targets, selected_week) if selected_week.present?
-    participation_dashboard_counts = training_participation_dashboard_counts(
+    participation_dashboard_counts = cached_training_participation_dashboard_counts(
       month_name: selected_month,
       fcoc_name: selected_fcoc,
-      records: training_records,
-      targets: participation_targets,
-      week_number: selected_week
+      week_number: selected_week,
+      main_activity_name: selected_main_activity,
+      sub_activity_name: selected_sub_activity
     )
     population_rows = nil
     target_map_rows = nil
@@ -1301,21 +1307,21 @@ class ModulesController < ApplicationController
     @training_participation_title = training_participation_status_label(selected_status)
     @training_participation_caption = training_participation_status_caption(selected_status)
     @training_participation_rows = if selected_status == "unique" || selected_status == "mapped"
-      farmer_training_participation_rows_from_sql(
+      cached_farmer_training_participation_rows_from_sql(
         "unique",
         month_name: selected_month,
         fcoc_name: selected_fcoc,
         to_name: selected_to
       )
     elsif %w[no_activity no_training_mapping no_training training_mapped_no_entry no_entry red total_red pending].include?(selected_status)
-      farmer_training_participation_rows_from_sql(
+      cached_farmer_training_participation_rows_from_sql(
         selected_status,
         month_name: selected_month,
         fcoc_name: selected_fcoc,
         to_name: selected_to
       )
     elsif selected_status == "yellow" || selected_status == "only_1_training" || selected_status == "1_training"
-      farmer_training_participation_rows_from_sql(
+      cached_farmer_training_participation_rows_from_sql(
         "yellow",
         month_name: selected_month,
         fcoc_name: selected_fcoc,
@@ -1323,7 +1329,7 @@ class ModulesController < ApplicationController
         to_name: selected_to
       )
     elsif selected_status == "green" || selected_status == "1_plus_trainings" || selected_status == "more_than_1"
-      farmer_training_participation_rows_from_sql(
+      cached_farmer_training_participation_rows_from_sql(
         "green",
         month_name: selected_month,
         fcoc_name: selected_fcoc,
@@ -1387,6 +1393,26 @@ class ModulesController < ApplicationController
     @training_selected_sub_activity = selected_sub_activity
     @training_selected_fcoc = selected_fcoc
     @training_selected_method = selected_training_method
+    # SQL-backed status lists already determine membership. Load only the
+    # matching training records needed to populate coordinator/upload columns.
+    if training_records.empty? && @training_participation_rows.present?
+      display_farmer_ids = @training_participation_rows.flat_map do |row|
+        [row[:farmer_id], *Array(row[:source_farmer_ids])]
+      end.compact.map(&:to_s).reject(&:blank?).uniq
+      training_records = dashboard_training_participation_records(
+        month_name: selected_month,
+        main_activity_name: selected_main_activity,
+        sub_activity_name: selected_sub_activity,
+        fcoc_name: selected_fcoc,
+        selected_farmer_ids: display_farmer_ids
+      )
+      training_records = training_records.select { |record| training_record_week_number(record) == selected_week } if selected_week.present?
+      if selected_training_method.present?
+        training_records = training_records.select do |record|
+          normalize_dashboard_text(record.data["training_method"]) == normalize_dashboard_text(selected_training_method)
+        end
+      end
+    end
     enrich_training_participation_list_rows!(@training_participation_rows, training_records, participation_targets)
     @training_participation_search = params[:search].to_s.strip
     if @mapped_farmer_details
@@ -1509,24 +1535,26 @@ class ModulesController < ApplicationController
   end
 
   def farmer_participation_report
-    all_entries = farmer_participation_entries
-    entries = all_entries
     selected_farmer_ids = Array(params[:farmer_ids].presence || params[:farmer_id]).map(&:to_s).reject(&:blank?).uniq
     selected_fcocs = Array(params[:fcocs].presence || params[:fcoc]).map(&:to_s).reject(&:blank?).uniq
     @farmer_participation_filters_applied = selected_farmer_ids.any? || selected_fcocs.any? || params[:month].present? || params[:vrp_id].present?
 
-    farmer_options = all_entries
+    # The same source rows drive both the options and filtered results. Load
+    # them once, then reuse the array instead of repeating the large scan.
+    option_entries = farmer_participation_entries
+    entries = @farmer_participation_filters_applied ? option_entries : []
+    farmer_options = option_entries
       .group_by { |entry| entry[:farmer_id] }
       .map { |farmer_id, farmer_entries| [farmer_entries.map { |entry| entry[:farmer_label] }.find { |label| !label.start_with?("Farmer #") } || farmer_entries.first[:farmer_label], farmer_id] }
       .sort_by { |label, _id| label.downcase }
-    month_options = (participation_text_filter_options(all_entries, :month) + month_master_month_options)
+    month_options = (participation_text_filter_options(option_entries, :month) + month_master_month_options)
       .uniq { |month| normalize_dashboard_text(month) }
       .sort_by { |month| [dashboard_month_index(month), month] }
     visible_fcoc_options = farmer_participation_visible_vrps.filter_map do |vrp|
       vrp.fcoc.to_s.strip.presence
     end
-    fcoc_options = (participation_text_filter_options(all_entries, :fcoc) + visible_fcoc_options).uniq.sort
-    vrp_options = all_entries.map { |entry| [entry[:vrp_name], entry[:vrp_id]] }.reject { |label, id| label.blank? || id.blank? }.uniq.sort_by { |label, _id| label.downcase }
+    fcoc_options = (participation_text_filter_options(option_entries, :fcoc) + visible_fcoc_options).uniq.sort
+    vrp_options = option_entries.map { |entry| [entry[:vrp_name], entry[:vrp_id]] }.reject { |label, id| label.blank? || id.blank? }.uniq.sort_by { |label, _id| label.downcase }
 
     entries = entries.select { |entry| selected_farmer_ids.include?(entry[:farmer_id].to_s) } if selected_farmer_ids.any?
     entries = entries.select { |entry| entry[:month] == params[:month].to_s } if params[:month].present?
@@ -1546,11 +1574,11 @@ class ModulesController < ApplicationController
       fcocs: fcoc_options,
       vrps: vrp_options
     }
-    @farmer_participation_vrp_fcoc_map = all_entries
+    @farmer_participation_vrp_fcoc_map = option_entries
       .reject { |entry| entry[:vrp_id].blank? || entry[:fcoc].blank? || entry[:fcoc] == "-" }
       .group_by { |entry| entry[:vrp_id] }
       .transform_values { |vrp_entries| vrp_entries.map { |entry| entry[:fcoc] }.uniq.sort }
-    @farmer_participation_farmer_filter_map = all_entries
+    @farmer_participation_farmer_filter_map = option_entries
       .group_by { |entry| entry[:farmer_id].to_s }
       .transform_values do |farmer_entries|
         {
@@ -1780,6 +1808,7 @@ class ModulesController < ApplicationController
 
     @records = module_records_required_for_show? ? module_records : []
     @jeevika_bill_user_filters = !admin_dashboard_user? if @slug == "jeevika-jankar-bill-list"
+    @bill_list_records_for_rows = filtered_jeevika_bill_list_records(@records) if @slug == "jeevika-jankar-bill-list"
     # Admin isn't anyone's named approver in the chain, so the personal "is it
     # my turn" filter always came back empty for them -- they see the whole
     # pending queue instead, same bills everyone else's turn is waiting on.
@@ -2808,15 +2837,9 @@ class ModulesController < ApplicationController
     @participation_fcoc_filter_value = params[:participation_fcoc].presence
     @participation_week_filter_value = params[:weekly_target_week].to_i if params[:weekly_target_week].present?
     @participation_week_filter_value = nil unless (1..4).include?(@participation_week_filter_value)
-    participation_records = dashboard_training_participation_records(month_name: @participation_selected_month, fcoc_name: @participation_fcoc_filter_value)
-    participation_records = participation_records.select { |record| training_record_week_number(record) == @participation_week_filter_value } if @participation_week_filter_value.present?
-    participation_targets = training_participation_targets_for_dashboard(month_name: @participation_selected_month, fcoc_name: @participation_fcoc_filter_value)
-    participation_targets = training_participation_targets_for_week(participation_targets, @participation_week_filter_value) if @participation_week_filter_value.present?
-    participation_dashboard_counts = training_participation_dashboard_counts(
+    participation_dashboard_counts = cached_training_participation_dashboard_counts(
       month_name: @participation_selected_month,
       fcoc_name: @participation_fcoc_filter_value,
-      records: participation_records,
-      targets: participation_targets,
       week_number: @participation_week_filter_value
     )
     @training_participation_status_cards = training_participation_dashboard_status_cards(
@@ -2828,7 +2851,7 @@ class ModulesController < ApplicationController
     @training_registered_farmer_count = participation_dashboard_counts[:registered_farmer_total].to_i
     @training_unique_farmer_count = participation_dashboard_counts[:total]
     @training_mapped_farmer_count = participation_dashboard_counts[:total]
-    @training_total_training_farmer_count = participation_dashboard_counts[:target_map_total].presence || training_total_farmer_count_from_records(participation_records)
+    @training_total_training_farmer_count = participation_dashboard_counts[:target_map_total].to_i
     @training_completed_target_map_count = participation_dashboard_counts[:completed_target_map_total].to_i
     village_count = @vrp_village_rows.size
     mapped_village_farmer_count = vrp_dashboard_afl_farmer_rows_for_target_villages(filtered_targets).size
@@ -5693,10 +5716,10 @@ class ModulesController < ApplicationController
 
   def weekly_activity_target_status_cards(targets, month_name: nil, fcoc_name: nil, week_number: nil, include_activity_filters: true, participation_counts: nil)
     if week_number.blank? && !weekly_activity_other_targets?(targets)
-      participation_counts ||= training_participation_dashboard_counts(
+      participation_counts ||= cached_training_participation_dashboard_counts(
         month_name: month_name,
         fcoc_name: fcoc_name,
-        records: dashboard_training_participation_records(month_name: month_name, fcoc_name: fcoc_name)
+        week_number: nil
       )
       target_quantity = participation_counts[:total]
       completed_quantity = participation_counts[:green]
@@ -6136,19 +6159,34 @@ class ModulesController < ApplicationController
     end
   end
 
-  def dashboard_training_participation_records(month_name: nil, main_activity_name: nil, sub_activity_name: nil, fcoc_name: nil)
+  def dashboard_training_participation_records(month_name: nil, main_activity_name: nil, sub_activity_name: nil, fcoc_name: nil, selected_farmer_ids: nil)
     return [] unless model_ready?(:ModuleRecord)
 
     @dashboard_training_participation_records_cache ||= {}
-    cache_key = [normalize_dashboard_text(month_name), normalize_dashboard_text(main_activity_name), normalize_dashboard_text(sub_activity_name), normalize_dashboard_text(fcoc_name)]
+    selected_ids = Array(selected_farmer_ids).map(&:to_s).reject(&:blank?).uniq.sort
+    selected_ids_key = selected_ids.present? ? Digest::SHA256.hexdigest(selected_ids.join(",")) : nil
+    cache_key = [normalize_dashboard_text(month_name), normalize_dashboard_text(main_activity_name), normalize_dashboard_text(sub_activity_name), normalize_dashboard_text(fcoc_name), selected_ids_key]
     return @dashboard_training_participation_records_cache[cache_key] if @dashboard_training_participation_records_cache.key?(cache_key)
 
     targets = training_participation_targets_for_dashboard(month_name: month_name, fcoc_name: fcoc_name, main_activity_name: main_activity_name, sub_activity_name: sub_activity_name)
     farmer_ids = training_participation_valid_farmer_ids_for_targets(targets)
+    farmer_ids &= selected_ids if selected_ids.present?
+    if selected_ids.present? && farmer_ids.blank?
+      return @dashboard_training_participation_records_cache[cache_key] = []
+    end
     records = active_module_records_scope("training-form")
       # training_record_main_activity_type? treats a blank value as Training.
       # Apply the same predicate in SQL before loading JSON records into Ruby.
       .where("COALESCE(LOWER(BTRIM(data::jsonb ->> 'main_activity_type')), '') IN ('', 'training')")
+      .where.not("LOWER(BTRIM(COALESCE(data::jsonb ->> 'status', ''))) LIKE '%reject%'")
+      .where.not("LOWER(BTRIM(COALESCE(data::jsonb ->> 'status', ''))) LIKE '%return%'")
+      .where.not("LOWER(BTRIM(COALESCE(data::jsonb ->> 'status', ''))) = 'inactive'")
+      .where.not("LOWER(BTRIM(COALESCE(data::jsonb ->> 'approval_status', ''))) LIKE '%reject%'")
+      .where.not("LOWER(BTRIM(COALESCE(data::jsonb ->> 'approval_status', ''))) LIKE '%return%'")
+      .where.not("LOWER(BTRIM(COALESCE(data::jsonb ->> 'approval_status', ''))) = 'inactive'")
+      .where.not("LOWER(BTRIM(COALESCE(data::jsonb ->> 'approval_state', ''))) LIKE '%reject%'")
+      .where.not("LOWER(BTRIM(COALESCE(data::jsonb ->> 'approval_state', ''))) LIKE '%return%'")
+      .where.not("LOWER(BTRIM(COALESCE(data::jsonb ->> 'approval_state', ''))) = 'inactive'")
       .order(created_at: :desc)
     if month_name.present?
       records = records.where("LOWER(BTRIM(data::jsonb ->> 'month')) = ?", month_name.to_s.strip.downcase)
@@ -6344,25 +6382,47 @@ class ModulesController < ApplicationController
   # Dashboard boxes only need counts. Avoid materializing thousands of AFL
   # objects and their display hashes; the dedicated list page still builds the
   # full farmer rows when the user opens a box.
-  def cached_training_participation_dashboard_counts(month_name:, fcoc_name:, week_number: nil)
+  def cached_training_participation_dashboard_counts(month_name:, fcoc_name:, week_number: nil, main_activity_name: nil, sub_activity_name: nil)
     cache_key = training_participation_dashboard_counts_cache_key(month_name: month_name, fcoc_name: fcoc_name, week_number: week_number)
-    return training_participation_dashboard_counts_uncached(month_name: month_name, fcoc_name: fcoc_name, week_number: week_number) if cache_key.blank?
+    cache_key = [cache_key, normalize_dashboard_text(main_activity_name), normalize_dashboard_text(sub_activity_name)].join("/") if cache_key.present?
+    return training_participation_dashboard_counts_uncached(month_name: month_name, fcoc_name: fcoc_name, week_number: week_number, main_activity_name: main_activity_name, sub_activity_name: sub_activity_name) if cache_key.blank?
 
     DashboardCacheFill.synchronize(cache_key) do
       Rails.cache.fetch(cache_key, expires_in: 30.minutes) do
-        training_participation_dashboard_counts_uncached(month_name: month_name, fcoc_name: fcoc_name, week_number: week_number)
+        training_participation_dashboard_counts_uncached(month_name: month_name, fcoc_name: fcoc_name, week_number: week_number, main_activity_name: main_activity_name, sub_activity_name: sub_activity_name)
       end
     end
   end
 
-  def training_participation_dashboard_counts_uncached(month_name:, fcoc_name:, week_number: nil)
-    participation_targets = training_participation_targets_for_dashboard(month_name: month_name, fcoc_name: fcoc_name)
+  # Share expensive participation SQL across simultaneous dashboard requests.
+  # The key includes table versions and the current user's visibility scope, so
+  # edits invalidate the result without changing the report's row semantics.
+  def cached_training_participation_auxiliary(name, month_name:, fcoc_name:, to_name: nil, week_number: nil)
+    base_key = training_participation_dashboard_counts_cache_key(
+      month_name: month_name, fcoc_name: fcoc_name, week_number: week_number
+    )
+    return yield if base_key.blank?
+
+    key = "#{base_key}/aux/#{name}/#{normalize_dashboard_text(to_name)}"
+    DashboardCacheFill.synchronize(key) do
+      Rails.cache.fetch(key, expires_in: 30.minutes) { yield }
+    end
+  end
+
+  def training_participation_dashboard_counts_uncached(month_name:, fcoc_name:, week_number: nil, main_activity_name: nil, sub_activity_name: nil)
+    participation_targets = training_participation_targets_for_dashboard(
+      month_name: month_name, fcoc_name: fcoc_name,
+      main_activity_name: main_activity_name, sub_activity_name: sub_activity_name
+    )
     if week_number.blank?
       sql_counts = training_participation_dashboard_counts_from_sql(month_name: month_name, fcoc_name: fcoc_name, targets: participation_targets)
       return sql_counts if sql_counts.present?
     end
 
-    participation_records = dashboard_training_participation_records(month_name: month_name, fcoc_name: fcoc_name)
+    participation_records = dashboard_training_participation_records(
+      month_name: month_name, fcoc_name: fcoc_name,
+      main_activity_name: main_activity_name, sub_activity_name: sub_activity_name
+    )
     participation_records = participation_records.select { |record| training_record_week_number(record) == week_number.to_i } if week_number.present?
     participation_targets = training_participation_targets_for_week(participation_targets, week_number) if week_number.present?
     training_participation_dashboard_counts(
@@ -6813,7 +6873,9 @@ class ModulesController < ApplicationController
     key = [month_name, fcoc_name, to_name]
     return @farmer_training_mapped_farmer_count_and_popups_cache[key] if @farmer_training_mapped_farmer_count_and_popups_cache.key?(key)
 
-    @farmer_training_mapped_farmer_count_and_popups_cache[key] = compute_farmer_training_mapped_farmer_count_and_popups(month_name: month_name, fcoc_name: fcoc_name, to_name: to_name)
+    @farmer_training_mapped_farmer_count_and_popups_cache[key] = cached_training_participation_auxiliary(
+      "mapped", month_name: month_name, fcoc_name: fcoc_name, to_name: to_name
+    ) { compute_farmer_training_mapped_farmer_count_and_popups(month_name: month_name, fcoc_name: fcoc_name, to_name: to_name) }
   end
 
   def compute_farmer_training_mapped_farmer_count_and_popups(month_name:, fcoc_name:, to_name: nil)
@@ -6873,7 +6935,10 @@ class ModulesController < ApplicationController
     key = [month_name, fcoc_name, to_name, selected_participation_sql_week]
     return @farmer_training_no_training_count_and_popups_cache[key] if @farmer_training_no_training_count_and_popups_cache.key?(key)
 
-    @farmer_training_no_training_count_and_popups_cache[key] = compute_farmer_training_no_training_count_and_popups(month_name: month_name, fcoc_name: fcoc_name, to_name: to_name)
+    @farmer_training_no_training_count_and_popups_cache[key] = cached_training_participation_auxiliary(
+      "no-training", month_name: month_name, fcoc_name: fcoc_name, to_name: to_name,
+      week_number: selected_participation_sql_week
+    ) { compute_farmer_training_no_training_count_and_popups(month_name: month_name, fcoc_name: fcoc_name, to_name: to_name) }
   end
 
   def compute_farmer_training_no_training_count_and_popups(month_name:, fcoc_name:, to_name: nil)
@@ -7169,9 +7234,14 @@ class ModulesController < ApplicationController
     binds = { fco_ids: fco_ids }
     binds[:month_name] = month unless all_months
     binds[:to_ics_ids] = to_ics_ids if to_ics_ids.present?
-    @farmer_training_attendance_counts_by_fco[key] = ActiveRecord::Base.connection.exec_query(
-      ActiveRecord::Base.send(:sanitize_sql_array, [dashboard_scoped_training_sql(sql), binds])
-    ).to_a
+    @farmer_training_attendance_counts_by_fco[key] = cached_training_participation_auxiliary(
+      "attendance", month_name: month_name, fcoc_name: fcoc_name, to_name: to_name,
+      week_number: all_months ? nil : selected_participation_sql_week
+    ) do
+      ActiveRecord::Base.connection.exec_query(
+        ActiveRecord::Base.send(:sanitize_sql_array, [dashboard_scoped_training_sql(sql), binds])
+      ).to_a
+    end
   end
 
   def format_fco_popups(rows, fco_ids, count_key)
@@ -7237,6 +7307,32 @@ class ModulesController < ApplicationController
     # occurrence so no branch of the drill-down is left unnarrowed.
     sql.gsub(/(?:LOWER\(BTRIM\(a\.fco_id\)\)|a\.fco_id)\s+IN\s+\(:fco_ids\)/) do |predicate|
       "#{predicate} AND LOWER(BTRIM(a.ics_id)) IN (:to_ics_ids)"
+    end
+  end
+
+  # Status drilldowns often arrive together from the dashboard cards and can
+  # repeat during navigation. Share each exact filtered result across requests
+  # and coalesce concurrent cache misses; the versioned key invalidates rows
+  # when source tables change.
+  def cached_farmer_training_participation_rows_from_sql(status, month_name:, fcoc_name:, week_number: nil, to_name: nil)
+    base_key = training_participation_dashboard_counts_cache_key(
+      month_name: month_name,
+      fcoc_name: fcoc_name,
+      week_number: month_name.present? ? (week_number || selected_participation_sql_week) : nil
+    )
+    return farmer_training_participation_rows_from_sql(
+      status, month_name: month_name, fcoc_name: fcoc_name,
+      week_number: week_number, to_name: to_name
+    ) if base_key.blank?
+
+    key = [base_key, "rows", status, normalize_dashboard_text(to_name)].join("/")
+    DashboardCacheFill.synchronize(key) do
+      Rails.cache.fetch(key, expires_in: 15.minutes) do
+        farmer_training_participation_rows_from_sql(
+          status, month_name: month_name, fcoc_name: fcoc_name,
+          week_number: week_number, to_name: to_name
+        )
+      end
     end
   end
 
@@ -10832,12 +10928,7 @@ class ModulesController < ApplicationController
     params[:slug] || params[:module_slug]
   end
 
-  # The Training Form List renders every saved training record into one HTML
-  # table and paginates it client-side, so on production (thousands of rows) the
-  # browser has to build the whole DOM before the JS pagination hides all but a
-  # page — that is the freeze. Cap the on-screen set to the most recent records;
-  # the full data stays reachable via the Excel export and the "Show all" link
-  # (?all=1). Only the HTML screen is capped — xlsx/zip exports load everything.
+  # Retain the API training-list window; the HTML page no longer uses this cap.
   SCREEN_RECORD_LIMIT = 800
 
   def stream_module_download(body, filename:, type:)
@@ -10865,12 +10956,6 @@ class ModulesController < ApplicationController
     return [] unless ModuleRecord.table_exists?
 
     scope = bill_list_records_scope
-    if screen_limited_module_records?
-      @module_records_total_count = scope.count
-      @module_records_screen_limited = @module_records_total_count > SCREEN_RECORD_LIMIT
-      scope = scope.reorder(created_at: :desc, id: :desc).limit(SCREEN_RECORD_LIMIT) if @module_records_screen_limited
-    end
-
     records = scope.to_a
     if record_source_slug == "jeevika-jankar-bill-process"
       records = if ["jeevika-jankar-payment-list", "jeevika-jankar-payment-list-detail"].include?(@slug) && jeevika_jankar_payment_module_access?(@slug)
@@ -10931,7 +11016,10 @@ class ModulesController < ApplicationController
     @training_edit_revisions_by_record ||= begin
       scope = ModuleRecord.where(module_slug: TrainingEditApproval::SLUG)
       if @records
-        scope = scope.where("data::jsonb ->> 'record_id' IN (?)", @records.map { |item| item.id.to_s })
+        record_ids = @records.map { |item| item.id.to_s }
+        return {} if record_ids.empty?
+
+        scope = scope.where("data::jsonb ->> 'record_id' IN (?)", record_ids)
       end
       TrainingEditApproval.summary_scope(scope)
         .order(id: :desc).to_a.each_with_object({}) do |revision, index|
@@ -10946,13 +11034,6 @@ class ModulesController < ApplicationController
       revision.data = full_revision.data.except("before", "proposed", "evidence", "history")
     end
     revision
-  end
-
-  def screen_limited_module_records?
-    request.present? && request.format.html? &&
-      params[:all].blank? &&
-      @record.blank? &&
-      @slug == "training-form-list"
   end
 
   # show.html.erb renders the "Saved Records" table for every module except the
@@ -11537,6 +11618,36 @@ class ModulesController < ApplicationController
     end
   end
 
+  def filtered_jeevika_bill_list_records(records)
+    return Array(records) unless @jeevika_bill_user_filters || params[:bill_month].present? || params[:bill_status].present? || params[:record_state].present?
+
+    selected_status = params[:bill_status].presence_in(%w[pending final-approved rejected]) || "pending"
+    selected_record_state = params[:record_state].presence_in(%w[Active Inactive])
+    dashboard_status_link = params[:bill_status].present? || params[:record_state].present?
+    selected_month = params[:bill_month].presence || (dashboard_status_link ? nil : Date.current.prev_month.strftime("%B"))
+
+    filtered = Array(records).select do |record|
+      data = record.data
+      month_matches = selected_month.blank? || selected_month == "all" ||
+        (data["bill_month"].presence || "-").to_s.strip.casecmp(selected_month.to_s.strip).zero?
+      state_matches = selected_record_state.blank? ||
+        (data["record_state"].presence || "Active").to_s.casecmp(selected_record_state).zero?
+      month_matches && state_matches
+    end
+
+    preload_bill_approval_histories(filtered)
+    # Skip approval history/chain evaluation for records that cannot match the
+    # requested status. Keep the same status label helper as the rendered rows.
+    filtered.select do |record|
+      row_status = jeevika_bill_status_label(record).to_s.downcase
+      case selected_status
+      when "final-approved" then row_status.include?("final approved")
+      when "rejected" then row_status.include?("rejected")
+      else row_status.include?("pending") || row_status.include?("not sent for approval")
+      end
+    end
+  end
+
   # Observation sheet saved on each bill, flattened into one row per bill so a
   # reviewer can scan what every Jeevika Jankar scored.
   def prepare_jeevika_jankar_observation_list
@@ -11615,12 +11726,15 @@ class ModulesController < ApplicationController
   end
 
   def jeevika_bill_rows(records)
-    preload_dashboard_vrp_identity_records!(Array(records).filter_map { |record| jeevika_bill_vrp(record) }.uniq(&:id))
+    records = Array(records)
+    preload_bill_approval_histories(records)
     preload_jeevika_bill_process_totals(records)
+    preload_dashboard_vrp_identity_records!(records.filter_map { |record| jeevika_bill_vrp(record) }.uniq(&:id))
     Array(records).map do |record|
       data = record.data
       summary = jeevika_bill_summary(record)
       approval_history = jeevika_bill_approval_history(record)
+      status = jeevika_bill_status_label(record)
       {
         id: record.id,
         edit_path: edit_module_record_path("jeevika-jankar-bill-process", record),
@@ -11632,9 +11746,9 @@ class ModulesController < ApplicationController
         active_path: set_bill_state_module_record_path("jeevika-jankar-bill-list", record, state: "Active"),
         inactive_path: set_bill_state_module_record_path("jeevika-jankar-bill-list", record, state: "Inactive"),
         delete_path: module_record_path("jeevika-jankar-bill-list", record),
-        status: jeevika_bill_status_label(record),
+        status: status,
         status_class: jeevika_bill_status_class(record),
-        current_approver: jeevika_bill_current_approver?(record),
+        current_approver: status.to_s.downcase.include?("pending") && jeevika_bill_current_approver?(record),
         created_by_name: data["created_by_name"].presence || data["created_by_username"].presence || "-",
         created_by_current_user: jeevika_bill_created_by_current_user?(record),
         approver_visible: jeevika_bill_approver_visible?(record),
@@ -11653,6 +11767,21 @@ class ModulesController < ApplicationController
         amount: jeevika_jankar_bill_total_payment(record)
       }
     end
+  end
+
+  def preload_bill_approval_histories(records)
+    bill_ids = Array(records).map { |record| record.id.to_s }.reject(&:blank?).uniq
+    return if bill_ids.empty?
+    if @jeevika_bill_visible_record_ids.present? && (bill_ids - @jeevika_bill_visible_record_ids).empty?
+      return
+    end
+
+    history = ModuleRecord.where(module_slug: "jeevika-jankar-bill-approval-history")
+      .where("data::jsonb ->> 'bill_id' IN (?)", bill_ids)
+      .order(created_at: :asc)
+      .group_by { |entry| entry.data["bill_id"].to_s }
+    @jeevika_bill_approval_history_by_bill_id = history
+    @jeevika_bill_visible_record_ids = bill_ids
   end
 
   def jeevika_bill_payment_month_options(records)
@@ -16793,7 +16922,7 @@ class ModulesController < ApplicationController
       .where.not(module_slug: @slug || current_slug)
       .where("jsonb_exists_any(data::jsonb, ARRAY[?]::text[])", candidate_keys)
       .order(created_at: :desc)
-      .pluck(:data)
+      .pluck(Arel.sql(module_record_json_projection(candidate_keys)))
       .flat_map do |data|
         data = JSON.parse(data) if data.is_a?(String)
         candidate_keys.filter_map { |candidate| data[candidate].presence }
@@ -16811,7 +16940,13 @@ class ModulesController < ApplicationController
     if module_slug == "gram-panchayat-master" && field_key == "gram_panchayat_name"
       return @values_from_module_cache[cache_key] = active_module_records_scope(module_slug)
         .order(created_at: :desc)
-        .filter_map { |record| gram_panchayat_name_from_record(record) }
+        .pluck(Arel.sql(module_record_json_projection(%w[gram_panchayat_name gram_panchayat gram_panchayat_id gp_name gram_name name gp_code gram_code])))
+        .filter_map do |data|
+          data = JSON.parse(data) if data.is_a?(String)
+          values = %w[gram_panchayat_name gram_panchayat gram_panchayat_id gp_name gram_name name gp_code gram_code]
+            .filter_map { |key| data[key].to_s.strip.presence }
+          values.find { |value| !code_like_location_value?(value) } || values.first
+        end
         .uniq
     end
 
@@ -16826,8 +16961,22 @@ class ModulesController < ApplicationController
 
     @values_from_module_cache[cache_key] = active_module_records_scope(module_slug)
       .order(created_at: :desc)
-      .flat_map { |record| field_keys.filter_map { |key| record.data[key].presence } }
+      .pluck(Arel.sql(module_record_json_projection(field_keys)))
+      .flat_map do |data|
+        data = JSON.parse(data) if data.is_a?(String)
+        field_keys.filter_map { |key| data[key].presence }
+      end
       .uniq
+  end
+
+  # Option builders need only a handful of JSON keys. Project those keys in
+  # PostgreSQL instead of instantiating every ModuleRecord and parsing its full
+  # data document (which can contain large uploads and nested farmer arrays).
+  def module_record_json_projection(keys)
+    pairs = Array(keys).uniq.map do |key|
+      "#{ActiveRecord::Base.connection.quote(key.to_s)}, module_records.data::jsonb -> #{ActiveRecord::Base.connection.quote(key.to_s)}"
+    end
+    "jsonb_build_object(#{pairs.join(', ')})::text"
   end
 
   def approver_options

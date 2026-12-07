@@ -119,7 +119,21 @@ class TrainingEditApproval
   # Projected revisions are read-only; routing and decisions use complete records.
   def self.summary_scope(scope = ModuleRecord.where(module_slug: SLUG))
     scope.select(:id, :module_slug, :created_at, :updated_at)
-      .select("(module_records.data::jsonb - ARRAY['before', 'proposed', 'evidence', 'history'])::text AS data")
+      # Approval queues only need routing and list display fields. Construct a
+      # small JSON object instead of subtracting large before/proposed/evidence
+      # snapshots from every revision row in SQL.
+      .select(<<~SQL.squish)
+        jsonb_strip_nulls(jsonb_build_object(
+          'record_id', module_records.data::jsonb -> 'record_id',
+          'requester_identity', module_records.data::jsonb -> 'requester_identity',
+          'requester', module_records.data::jsonb -> 'requester',
+          'status', module_records.data::jsonb -> 'status',
+          'step', module_records.data::jsonb -> 'step',
+          'approvers', module_records.data::jsonb -> 'approvers',
+          'approver_identities', module_records.data::jsonb -> 'approver_identities',
+          'approval_role', module_records.data::jsonb -> 'approval_role'
+        ))::text AS data
+      SQL
       .readonly
   end
 

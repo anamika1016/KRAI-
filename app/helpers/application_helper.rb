@@ -239,14 +239,6 @@ module ApplicationHelper
     #   ]
     # },
     {
-      title: "Weekly Target",
-      icon: "▨",
-      links: [
-        ["Weekly Activity Progress Report", :route, :weekly_activity_target_report_path],
-        ["Target Status List", :route, :farmer_training_target_status_path]
-      ]
-    },
-    {
       title: "Target Mapping",
       icon: "▤",
       links: [
@@ -778,12 +770,16 @@ module ApplicationHelper
     end
 
     if defined?(ModuleRecord) && ModuleRecord.table_exists? && username.present?
-      legacy_user = ModuleRecord
+      stakeholder = ModuleRecord
         .where(module_slug: "new-user")
+        # Keep the original exact match while exposing the existing lower()
+        # expression index to PostgreSQL. Select one scalar instead of loading
+        # the full registration JSON into a ModuleRecord for every page.
+        .where("LOWER(data::jsonb ->> 'user_name') = LOWER(?)", username)
         .where("data::jsonb ->> 'user_name' = ?", username)
         .order(updated_at: :desc)
-        .first
-      names << legacy_user&.data&.[]("stakeholder")
+        .pick(Arel.sql("data::jsonb ->> 'stakeholder'"))
+      names << stakeholder
     end
 
     @current_user_stakeholder_names = names.compact_blank.map { |name| name.to_s.strip }.uniq
