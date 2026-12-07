@@ -1,4 +1,6 @@
 # Uses the same target population for both the FCO summary and VRP drill-down.
+require "digest"
+
 class DemonstrationMethodReport
   # View List (per-JJ drill-down) columns. Each training method has a record Count
   # and a distinct Farmer count; "Target Farmer Count" is village-deduped per JJ.
@@ -64,7 +66,7 @@ class DemonstrationMethodReport
   # Count saved sessions once per JJ. Joining FCO/village/month target rows
   # here would multiply sessions or lose months without a monthly mapping.
   def achievements_by_jj
-    @achievements_by_jj ||= begin
+    @achievements_by_jj ||= cached_report_data(:achievements_by_jj) do
       connection = TargetMapping.connection
       scope = demonstration_target_scope
       scope = scope.where(vrp_id: @visible_vrp_ids) unless @visible_vrp_ids.nil?
@@ -93,7 +95,7 @@ class DemonstrationMethodReport
   end
 
   def rows
-    @rows ||= begin
+    @rows ||= cached_report_data(:rows) do
       connection = TargetMapping.connection
       scope = demonstration_target_scope
       scope = scope.where("LOWER(TRIM(month_name)) = ?", @month) unless @month.blank? || @month == "all"
@@ -240,7 +242,7 @@ class DemonstrationMethodReport
   # Target columns repeat the same monthly target used in #rows; only the
   # Achievement columns are date-scoped.
   def date_wise_rows
-    @date_wise_rows ||= begin
+    @date_wise_rows ||= cached_report_data(:date_wise_rows) do
       connection = TargetMapping.connection
       scope = demonstration_target_scope
       scope = scope.where("LOWER(TRIM(month_name)) = ?", @month) unless @month.blank? || @month == "all"
@@ -357,7 +359,7 @@ class DemonstrationMethodReport
   end
 
   def summary
-    @summary ||= begin
+    @summary ||= cached_report_data(:summary) do
       connection = TargetMapping.connection
       scope = demonstration_target_scope
       scope = scope.where("LOWER(TRIM(month_name)) = ?", @month) unless @month.blank? || @month == "all"
@@ -422,6 +424,23 @@ class DemonstrationMethodReport
   end
 
   private
+
+  def cached_report_data(kind)
+    target_signature = Digest::SHA256.hexdigest(@target_ids.sort.join(","))
+    visible_signature = if @visible_vrp_ids.nil?
+      "all"
+    else
+      Digest::SHA256.hexdigest(@visible_vrp_ids.sort.join(","))
+    end
+    DashboardQueryCache.fetch(
+      ["demonstration-method", kind, @month, target_signature, visible_signature],
+      versions: [
+        DashboardQueryCache.table_version(TargetMapping),
+        DashboardQueryCache.table_version(ModuleRecord, module_slug: "training-form"),
+        DashboardQueryCache.table_version(Vrp)
+      ]
+    ) { yield }
+  end
 
   # Use the same JJ/month population as selecting each month individually.
   # A session without a mapping in its own month must not appear only when

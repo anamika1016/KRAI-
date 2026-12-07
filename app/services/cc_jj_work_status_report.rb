@@ -1,3 +1,5 @@
+require "digest"
+
 class CcJjWorkStatusReport
   # FCO list comes from the farmer master so a new FCO is covered here too.
   HEADERS = ["month", "fco_id", "fpo_id", "fpo_name", "cluster_incharge", "vrp_name", "total_farmer", "No Activity Mapping", "No Training Mapping", "Training Mapped But No Entry", "Training Entry Done", "Red", "Completed", "Cluster Coordinator Involved", "Agronomist Involved"].freeze
@@ -20,7 +22,7 @@ class CcJjWorkStatusReport
   end
 
   def summary
-    @summary ||= begin
+    @summary ||= cached_report_data(:summary) do
       result = execute("summary")
       represented = result.map { |row| row["fco_id"] }
       execute("represented_fcos").map { |row| row["fco_id"] }.each do |fco_id|
@@ -35,7 +37,7 @@ class CcJjWorkStatusReport
   end
 
   def rows
-    @rows ||= execute("rows")
+    @rows ||= cached_report_data(:rows) { execute("rows") }
   end
 
   def caption
@@ -43,6 +45,30 @@ class CcJjWorkStatusReport
   end
 
   private
+
+  def cached_report_data(kind)
+    user = @calculator.send(:current_app_user) || {}
+    visible_ids = @calculator.send(:dashboard_visible_vrp_ids).map(&:to_s).sort
+    DashboardQueryCache.fetch(
+      [
+        "cc-jj-work-status", kind, @month.downcase, @fco.downcase, @to_name.downcase,
+        @calculator.send(:dashboard_filter_param, :ics, :ics_name).to_s.downcase,
+        user.values_at("record_type", "id", "username", "user_type", "role").map(&:to_s),
+        Digest::SHA256.hexdigest(visible_ids.join(","))
+      ],
+      versions: [
+        DashboardQueryCache.table_version(TargetMapping),
+        DashboardQueryCache.table_version(ModuleRecord, module_slug: "training-form"),
+        DashboardQueryCache.table_version(ModuleRecord, module_slug: "new-user"),
+        DashboardQueryCache.table_version(ModuleRecord, module_slug: "ics-to-mapping"),
+        DashboardQueryCache.table_version(ModuleRecord, module_slug: "office-category-add"),
+        DashboardQueryCache.table_version(ModuleRecord, module_slug: "office-mapping-add"),
+        DashboardQueryCache.table_version(Afl),
+        DashboardQueryCache.table_version(Vrp),
+        DashboardQueryCache.table_version(User)
+      ]
+    ) { yield }
+  end
 
   def all_months?
     @month.blank? || @month.downcase.start_with?("all")

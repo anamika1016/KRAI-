@@ -141,18 +141,74 @@ class TrainingEditApproval
     return [] if actor.blank?
 
     scope = ModuleRecord.where(module_slug: SLUG)
-    scope = scope.where("data::jsonb ->> 'status' = 'Pending'") if pending_only
+    if pending_only
+      scope = scope.where("data::jsonb ->> 'status' = 'Pending'")
+      scope = pending_visible_scope(scope, actor) unless actor["user_type"].to_s.casecmp("admin").zero?
+    end
+    summaries = summary_scope(scope).order(id: :desc).to_a
+    legacy_routing_ids = summaries.filter_map do |summary|
+      summary.id if summary.data["status"] == "Pending" && summary.data["approval_role"] != "agronomist"
+    end
+    full_revisions = ModuleRecord.where(id: legacy_routing_ids).index_by(&:id) if legacy_routing_ids.any?
     staff_catalogue = nil
-    summary_scope(scope).order(id: :desc).filter_map do |summary|
+    summaries.filter_map do |summary|
       if summary.data["status"] == "Pending" && summary.data["approval_role"] != "agronomist"
         # Preserve legacy routing, loading staff once only when routing is needed.
         staff_catalogue ||= TrainingStaffScope.staff_catalogue
-        revision = ModuleRecord.find(summary.id)
+        revision = full_revisions&.[](summary.id) || ModuleRecord.find(summary.id)
         assign_automatic_approver!(revision, staff_catalogue: staff_catalogue)
         summary.data = revision.data.except("before", "proposed", "evidence", "history")
       end
       summary if visible?(summary, actor)
     end
+  end
+
+  # The application layout asks for pending approvals on every page. Filter
+  # that queue in SQL before projecting JSON instead of loading every pending
+  # request and checking visibility in Ruby. Keep unassigned legacy rows in the
+  # scope because rendering them can assign the current active Agronomist.
+  def self.pending_visible_scope(scope, actor)
+    aliases = actor_usernames(actor)
+    identity_value = identity(actor)
+    normalized_approver = <<~SQL.squish
+      LOWER(BTRIM(REGEXP_REPLACE(
+        REGEXP_REPLACE(approver.value, '[[:space:]]*[(][^)]*[)][[:space:]]*$', ''),
+        '[[:space:]]+', ' ', 'g'
+      )))
+    SQL
+    legacy_approver_match = if aliases.any?
+      <<~SQL.squish
+        EXISTS (
+          SELECT 1
+          FROM jsonb_array_elements_text(
+            CASE
+              WHEN jsonb_typeof(module_records.data::jsonb -> 'approvers') = 'array'
+                THEN module_records.data::jsonb -> 'approvers'
+              ELSE '[]'::jsonb
+            END
+          ) AS approver(value)
+          WHERE #{normalized_approver} IN (:training_approver_aliases)
+        )
+      SQL
+    else
+      "FALSE"
+    end
+
+    scope.where(
+      <<~SQL.squish,
+        module_records.data::jsonb ->> 'requester_identity' = :training_actor_identity
+        OR module_records.data::jsonb -> 'approver_identities' ? :training_actor_identity
+        OR (
+          module_records.data::jsonb -> 'approver_identities' IS NULL
+          OR module_records.data::jsonb -> 'approver_identities' IN (
+            'null'::jsonb, '""'::jsonb, '[]'::jsonb, '{}'::jsonb, 'false'::jsonb
+          )
+        ) AND (#{legacy_approver_match})
+        OR COALESCE(module_records.data::jsonb ->> 'approval_role', '') <> 'agronomist'
+      SQL
+      training_actor_identity: identity_value,
+      training_approver_aliases: aliases
+    )
   end
 
   def self.visible?(revision, actor)

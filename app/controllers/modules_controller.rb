@@ -3537,9 +3537,10 @@ class ModulesController < ApplicationController
     @dashboard_training_form_records_by_month ||= {}
     return @dashboard_training_form_records_by_month[month] if @dashboard_training_form_records_by_month.key?(month)
 
-    scope = active_module_records_scope("training-form").order(created_at: :desc)
+    scope = countable_training_module_records_scope(active_module_records_scope("training-form"))
+      .order(created_at: :desc)
     scope = scope.where("LOWER(BTRIM(data::jsonb ->> 'month')) = ?", month) if month.present?
-    records = scope.select { |record| training_record_countable?(record) }
+    records = scope.to_a
     preload_training_target_mappings_for_records!(records)
     @dashboard_training_form_records_by_month[month] = records
   end
@@ -3814,11 +3815,28 @@ class ModulesController < ApplicationController
     records = ModuleRecord.where(module_slug: OTHER_TARGET_MODULE_SLUGS)
     candidate_months = other_target_candidate_targets.map { |target| normalize_dashboard_text(target.month_name) }.reject(&:blank?).uniq
     records = records.where("LOWER(BTRIM(data::jsonb ->> 'month')) IN (?)", candidate_months) if candidate_months.present?
-    records = records
-      .order(created_at: :asc)
-      .select { |record| approved_other_target_record?(record) }
+    records = approved_other_target_records_scope(records).order(created_at: :asc).to_a
 
     index_other_target_records_by_target(records, @approved_other_target_completed_farmer_ids_by_target)
+  end
+
+  # Mirrors approved_other_target_record? so rejected, pending, inactive and
+  # soft-deleted rows are filtered before their JSON payloads are instantiated.
+  def approved_other_target_records_scope(scope)
+    deleted_keys = %w[deleted is_deleted discarded]
+    deleted_keys.each do |key|
+      value = "LOWER(REGEXP_REPLACE(COALESCE(data::jsonb ->> '#{key}', ''), '^[[:space:]]+|[[:space:]]+$', '', 'g'))"
+      scope = scope.where.not("#{value} IN ('1', 'true', 'yes', 'deleted')")
+    end
+
+    present_status = lambda do |key|
+      value = "data::jsonb -> '#{key}'"
+      text = "data::jsonb ->> '#{key}'"
+      blank = "#{value} IS NULL OR #{value} IN ('null'::jsonb, 'false'::jsonb, '[]'::jsonb, '{}'::jsonb) OR (jsonb_typeof(#{value}) = 'string' AND REGEXP_REPLACE(COALESCE(#{text}, ''), '^[[:space:]]+|[[:space:]]+$', '', 'g') = '')"
+      "CASE WHEN #{blank} THEN NULL ELSE REGEXP_REPLACE(#{text}, '^[[:space:]]+|[[:space:]]+$', '', 'g') END"
+    end
+    status = "LOWER(COALESCE(#{present_status.call('approval_status')}, #{present_status.call('approval_state')}, #{present_status.call('status')}, ''))"
+    scope.where("#{status} = '' OR (#{status} NOT LIKE '%reject%' AND #{status} NOT LIKE '%return%' AND #{status} NOT LIKE '%pending%' AND #{status} <> 'inactive' AND (#{status} = 'active' OR #{status} LIKE '%approved%'))")
   end
 
   def index_other_target_records_by_target(records, result, target_ids: nil)
@@ -6174,19 +6192,10 @@ class ModulesController < ApplicationController
     if selected_ids.present? && farmer_ids.blank?
       return @dashboard_training_participation_records_cache[cache_key] = []
     end
-    records = active_module_records_scope("training-form")
+    records = countable_training_module_records_scope(active_module_records_scope("training-form"))
       # training_record_main_activity_type? treats a blank value as Training.
       # Apply the same predicate in SQL before loading JSON records into Ruby.
       .where("COALESCE(LOWER(BTRIM(data::jsonb ->> 'main_activity_type')), '') IN ('', 'training')")
-      .where.not("LOWER(BTRIM(COALESCE(data::jsonb ->> 'status', ''))) LIKE '%reject%'")
-      .where.not("LOWER(BTRIM(COALESCE(data::jsonb ->> 'status', ''))) LIKE '%return%'")
-      .where.not("LOWER(BTRIM(COALESCE(data::jsonb ->> 'status', ''))) = 'inactive'")
-      .where.not("LOWER(BTRIM(COALESCE(data::jsonb ->> 'approval_status', ''))) LIKE '%reject%'")
-      .where.not("LOWER(BTRIM(COALESCE(data::jsonb ->> 'approval_status', ''))) LIKE '%return%'")
-      .where.not("LOWER(BTRIM(COALESCE(data::jsonb ->> 'approval_status', ''))) = 'inactive'")
-      .where.not("LOWER(BTRIM(COALESCE(data::jsonb ->> 'approval_state', ''))) LIKE '%reject%'")
-      .where.not("LOWER(BTRIM(COALESCE(data::jsonb ->> 'approval_state', ''))) LIKE '%return%'")
-      .where.not("LOWER(BTRIM(COALESCE(data::jsonb ->> 'approval_state', ''))) = 'inactive'")
       .order(created_at: :desc)
     if month_name.present?
       records = records.where("LOWER(BTRIM(data::jsonb ->> 'month')) = ?", month_name.to_s.strip.downcase)
@@ -6234,6 +6243,18 @@ class ModulesController < ApplicationController
       SQL
       farmer_ids: farmer_ids
     )
+  end
+
+  # Same exclusions as training_record_countable?, applied before records are
+  # instantiated so dashboards avoid parsing rejected and returned snapshots.
+  def countable_training_module_records_scope(scope)
+    %w[status approval_status approval_state].each do |key|
+      value = "LOWER(REGEXP_REPLACE(COALESCE(data::jsonb ->> '#{key}', ''), '^[[:space:]]+|[[:space:]]+$', '', 'g'))"
+      scope = scope.where.not("#{value} LIKE '%reject%'")
+        .where.not("#{value} LIKE '%return%'")
+        .where.not("#{value} = 'inactive'")
+    end
+    scope
   end
 
   def training_afl_farmer_rows_for_participation(month_name: nil, fcoc_name: nil)
@@ -11065,11 +11086,12 @@ class ModulesController < ApplicationController
   end
 
   def active_module_records_scope_for_all_modules
+    normalized = ->(key) { "LOWER(REGEXP_REPLACE(COALESCE(data::jsonb ->> '#{key}', ''), '^[[:space:]]+|[[:space:]]+$', '', 'g'))" }
     ModuleRecord
-      .where.not("COALESCE(LOWER(BTRIM(data::jsonb ->> 'deleted')), '') IN (?)", %w[1 true yes deleted])
-      .where.not("COALESCE(LOWER(BTRIM(data::jsonb ->> 'is_deleted')), '') IN (?)", %w[1 true yes deleted])
-      .where.not("COALESCE(LOWER(BTRIM(data::jsonb ->> 'discarded')), '') IN (?)", %w[1 true yes deleted])
-      .where("COALESCE(BTRIM(data::jsonb ->> 'status'), '') = '' OR LOWER(BTRIM(data::jsonb ->> 'status')) = 'active'")
+      .where.not("#{normalized.call('deleted')} IN (?)", %w[1 true yes deleted])
+      .where.not("#{normalized.call('is_deleted')} IN (?)", %w[1 true yes deleted])
+      .where.not("#{normalized.call('discarded')} IN (?)", %w[1 true yes deleted])
+      .where("#{normalized.call('status')} IN ('', 'active')")
   end
 
   def other_target_record_source?
@@ -16608,10 +16630,7 @@ class ModulesController < ApplicationController
   end
 
   def active_records_for_location(module_slug)
-    ModuleRecord
-      .where(module_slug: module_slug)
-      .order(created_at: :desc)
-      .select { |record| active_module_record?(record) }
+    active_module_records_scope(module_slug).order(created_at: :desc).to_a
   end
 
   def location_row(record, values)
@@ -16918,16 +16937,40 @@ class ModulesController < ApplicationController
       "#{key.delete_prefix('select_')}_name"
     ].uniq
 
-    @generic_field_options_cache[cache_key] = active_module_records_scope_for_all_modules
-      .where.not(module_slug: @slug || current_slug)
-      .where("jsonb_exists_any(data::jsonb, ARRAY[?]::text[])", candidate_keys)
-      .order(created_at: :desc)
-      .pluck(Arel.sql(module_record_json_projection(candidate_keys)))
-      .flat_map do |data|
-        data = JSON.parse(data) if data.is_a?(String)
-        candidate_keys.filter_map { |candidate| data[candidate].presence }
-      end
-      .uniq
+    build_options = lambda do
+      active_module_records_scope_for_all_modules
+        .where.not(module_slug: @slug || current_slug)
+        .where("jsonb_exists_any(data::jsonb, ARRAY[?]::text[])", candidate_keys)
+        .order(created_at: :desc)
+        .pluck(Arel.sql(module_record_json_projection(candidate_keys)))
+        .flat_map do |data|
+          data = JSON.parse(data) if data.is_a?(String)
+          candidate_keys.filter_map { |candidate| data[candidate].presence }
+        end
+        .uniq
+    end
+
+    version = generic_field_options_data_version
+    return @generic_field_options_cache[cache_key] = build_options.call if version.blank?
+
+    shared_key = ["module-records/generic-field-options/v1", cache_key, version]
+    @generic_field_options_cache[cache_key] = DashboardCacheFill.synchronize(shared_key) do
+      # The version catches inserts and updates; short expiry also covers
+      # deletions, which MAX(id)/MAX(updated_at) cannot detect.
+      Rails.cache.fetch(shared_key, expires_in: 10.seconds) { build_options.call }
+    end
+  end
+
+  # Cross-request cache for the unscoped option lookup. The indexed table
+  # version keeps all existing values and filters, while the short version TTL
+  # makes newly saved choices visible promptly.
+  def generic_field_options_data_version
+    Rails.cache.fetch("module-records/generic-field-options/data-version", expires_in: 5.seconds) do
+      [ModuleRecord.maximum(:id), ModuleRecord.maximum(:updated_at)&.utc&.iso8601(6)].join(":")
+    end
+  rescue StandardError => e
+    Rails.logger.warn("Generic module field option version failed: #{e.class} - #{e.message}")
+    nil
   end
 
   def values_from_module(module_slug, field_key)

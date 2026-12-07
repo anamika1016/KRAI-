@@ -2009,6 +2009,9 @@
     <% default_bill_month = recent_month %>
     <% bill_months = (bill_months + Array(@bill_list_master_months) + [default_bill_month, params[:bill_month].presence_in(Date::MONTHNAMES.compact)]).compact_blank.map(&:strip).uniq { |month| month.downcase } %>
     <% bill_months.sort_by! { |month| Date::MONTHNAMES.index { |name| name.to_s.casecmp(month.to_s).zero? } || 99 } %>
+    <% selected_bill_status = params[:bill_status].presence_in(["pending", "final-approved", "rejected"]) || "pending" %>
+    <% dashboard_status_link = params[:bill_status].present? || params[:record_state].present? %>
+    <% selected_bill_month = params[:bill_month].presence || (dashboard_status_link ? nil : default_bill_month) %>
     <% selected_record_state = params[:record_state].presence_in(["Active", "Inactive"]) %>
     <% bill_rows = jeevika_bill_rows(@bill_list_records_for_rows || @records) %>
     <section class="module-card list-only-card">
@@ -2156,7 +2159,11 @@
   <% elsif @slug == "jeevika-jankar-pending-bill-list" && @record.blank? %>
     <% table_id = "jeevika_jankar_pending_bill_table" %>
     <% show_all_pending = @jeevika_pending_bill_list_admin_view %>
-    <% pending_bill_rows = jeevika_bill_rows(@records).select { |row| (show_all_pending || row[:current_approver]) && row[:status].to_s.include?("Pending") } %>
+    <% pending_bill_records = @records.select do |record|
+      status = jeevika_bill_status_label(record)
+      status.to_s.include?("Pending") && (show_all_pending || jeevika_bill_current_approver?(record))
+    end %>
+    <% pending_bill_rows = jeevika_bill_rows(pending_bill_records) %>
     <section class="module-card list-only-card">
       <div class="module-card-header list-title-header">
         <h2>Pending Approval List</h2>
