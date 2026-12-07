@@ -6659,6 +6659,35 @@ class ModulesController < ApplicationController
       completed_binds[:completed_month] = normalize_dashboard_text(month_name)
     end
 
+    participation_target_ids = Array(targets).filter_map { |target| target.id.to_s.presence }.uniq
+    if participation_target_ids.any?
+      # Only these already-filtered targets can contribute to this dashboard
+      # card. Use the existing target_mapping_ids GIN index plus the legacy
+      # scalar field, including numeric JSON IDs, before expanding farmer arrays.
+      training_conditions << <<~SQL.squish
+        (
+          (mr.data::jsonb -> 'target_mapping_ids') ?| string_to_array(:participation_target_ids_csv, ',')
+          OR mr.data::jsonb ->> 'target_mapping_id' IN (:participation_target_ids)
+          OR EXISTS (
+            SELECT 1
+            FROM jsonb_array_elements(
+              CASE
+                WHEN jsonb_typeof(mr.data::jsonb -> 'target_mapping_ids') = 'array'
+                  THEN mr.data::jsonb -> 'target_mapping_ids'
+                ELSE '[]'::jsonb
+              END
+            ) AS target_mapping(id)
+            WHERE jsonb_typeof(target_mapping.id) = 'number'
+              AND target_mapping.id::text IN (:participation_target_ids)
+          )
+        )
+      SQL
+      completed_binds[:participation_target_ids] = participation_target_ids
+      completed_binds[:participation_target_ids_csv] = participation_target_ids.join(",")
+    else
+      training_conditions << "FALSE"
+    end
+
     creator_ids = dashboard_participation_completion_creator_ids
     if creator_ids.any?
       training_conditions << "COALESCE(mr.data::jsonb ->> 'created_by_id', '') IN (:completed_creator_ids)"
@@ -10978,6 +11007,12 @@ class ModulesController < ApplicationController
     return [] unless ModuleRecord.table_exists?
 
     scope = bill_list_records_scope
+    if record_source_slug == "jeevika-jankar-bill-process" &&
+        ["jeevika-jankar-payment-list", "jeevika-jankar-payment-list-detail"].include?(@slug) &&
+        jeevika_jankar_payment_module_access?(@slug)
+      scope = final_approved_bill_records_scope(scope)
+    end
+    scope = training_form_list_records_scope(scope) if @slug == "training-form-list"
     scope = pending_bill_candidate_records_scope(scope) if @slug == "jeevika-jankar-pending-bill-list"
     records = scope.to_a
     if record_source_slug == "jeevika-jankar-bill-process"
@@ -11000,6 +11035,37 @@ class ModulesController < ApplicationController
     records.sort_by { |record| module_record_sort_value(record) }
   end
 
+  # The list displays a farmer count and a link to the full farmer list; it
+  # does not need to transfer the potentially large selected farmer ID/name
+  # arrays into Ruby. Keep the same distinct, nonblank count in the projected
+  # JSON while the edit/export routes continue loading complete training data.
+  def training_form_list_records_scope(scope)
+    farmer_ids = <<~SQL.squish
+      CASE
+        WHEN jsonb_typeof(module_records.data::jsonb -> 'selected_farmer_ids') = 'array'
+          THEN module_records.data::jsonb -> 'selected_farmer_ids'
+        WHEN module_records.data::jsonb ? 'selected_farmer_ids'
+          THEN jsonb_build_array(module_records.data::jsonb -> 'selected_farmer_ids')
+        ELSE '[]'::jsonb
+      END
+    SQL
+
+    scope.select(<<~SQL.squish)
+      module_records.id, module_records.module_slug,
+      module_records.created_at, module_records.updated_at,
+      jsonb_set(
+        module_records.data::jsonb - 'selected_farmer_ids' - 'selected_farmer_names',
+        '{selected_farmer_count}',
+        to_jsonb((
+          SELECT COUNT(DISTINCT farmer.value)
+          FROM jsonb_array_elements_text(#{farmer_ids}) AS farmer(value)
+          WHERE farmer.value !~ '^[[:space:]]*$'
+        )),
+        true
+      )::text AS data
+    SQL
+  end
+
   # jeevika_bill_status_label can return a pending label only when the saved
   # status contains "pending" or approval history has started. Keep its Ruby
   # checks as the final filter, while avoiding JSON parsing for unrelated bills.
@@ -11016,14 +11082,19 @@ class ModulesController < ApplicationController
     SQL
   end
 
-  # The Jeevika Jankar Bill List renders a per-bill summary (activity names, totals)
-  # but never reads the farmer_details nested inside each bill_item — and that array
-  # is ~97% of a bill's JSON (77 KB avg). Strip it in SQL for the list so we don't
-  # parse megabytes of JSON per page load. Every displayed value stays identical;
-  # the detail/print view loads the full record separately, so it is unaffected.
+  def final_approved_bill_records_scope(scope)
+    # Payment screens already discard every bill whose saved workflow status
+    # does not contain "final approved". Apply that same predicate before
+    # loading large bill JSON documents; the Ruby check remains as a guard.
+    scope.where("LOWER(COALESCE(module_records.data::jsonb ->> 'status', '')) LIKE '%final approved%'")
+  end
+
+  # Bill and payment lists render summaries, totals, and links, not the nested
+  # farmer_details in bill_items. Strip that payload before Rails parses it;
+  # detail, print, and download routes load the full record separately.
   def bill_list_records_scope
     base = ModuleRecord.where(module_slug: record_source_slug)
-    return base unless @slug == "jeevika-jankar-bill-list"
+    return base unless %w[jeevika-jankar-bill-list jeevika-jankar-pending-bill-list jeevika-jankar-payment-list jeevika-jankar-payment-list-detail].include?(@slug)
 
     bill_summary_scope(base)
   end
@@ -16996,15 +17067,12 @@ class ModulesController < ApplicationController
     cache_key = [(@slug || current_slug).to_s, field.to_s]
     return @generic_field_options_cache[cache_key] if @generic_field_options_cache.key?(cache_key)
 
-    key = field.parameterize(separator: "_")
-    candidate_keys = [
-      key,
-      "#{key}_name",
-      "#{key}_title",
-      "#{key}_code",
-      key.delete_prefix("select_"),
-      "#{key.delete_prefix('select_')}_name"
-    ].uniq
+    keys_for_field = lambda do |name|
+      key = name.to_s.parameterize(separator: "_")
+      [key, "#{key}_name", "#{key}_title", "#{key}_code", key.delete_prefix("select_"), "#{key.delete_prefix('select_')}_name"].uniq
+    end
+    candidate_keys = (Array(@module&.dig(:fields)).flat_map { |name| keys_for_field.call(name) } + keys_for_field.call(field)).uniq
+    field_candidate_keys = keys_for_field.call(field)
 
     load_options = lambda do
       active_module_records_scope_for_all_modules
@@ -17017,14 +17085,14 @@ class ModulesController < ApplicationController
         next if module_slug == (@slug || current_slug)
 
         data = JSON.parse(data) if data.is_a?(String)
-        values.concat(candidate_keys.filter_map { |candidate| data[candidate].presence })
+        values.concat(field_candidate_keys.filter_map { |candidate| data[candidate].presence })
       end.uniq
     end
 
     version = generic_field_options_data_version
     return @generic_field_options_cache[cache_key] = build_options.call(load_options.call) if version.blank?
 
-    shared_key = ["module-records/generic-field-options/v2", field.to_s]
+    shared_key = ["module-records/generic-field-options/v3", candidate_keys.sort]
     option_rows = DashboardQueryCache.fetch(shared_key, versions: [version]) { load_options.call }
     @generic_field_options_cache[cache_key] = build_options.call(option_rows)
   end

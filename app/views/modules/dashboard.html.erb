@@ -413,17 +413,17 @@
                 @dashboard_month_filter_value
               ),
               {},
-              id: "dash_month", class: "form-select dashboard-filter-select", data: { dashboard_filter_select: true } %>
+              id: "dash_month", class: "form-select dashboard-filter-select" %>
       </div>
 
       <div class="dashboard-filter-field">
         <label for="dash_main_activity">Main Activity</label>
-        <%= f.select :main_activity, options_for_select([["All Main Activities", ""]] + Array(@filter_main_activity_options).map { |v| [v, v] }, @dashboard_main_activity_filter_value), {}, id: "dash_main_activity", class: "form-select dashboard-filter-select", data: { dashboard_filter_select: true } %>
+        <%= f.select :main_activity, options_for_select([["All Main Activities", ""]] + Array(@filter_main_activity_options).map { |v| [v, v] }, @dashboard_main_activity_filter_value), {}, id: "dash_main_activity", class: "form-select dashboard-filter-select" %>
       </div>
 
       <div class="dashboard-filter-field">
         <label for="dash_sub_activity">Sub Activity</label>
-        <%= f.select :sub_activity, options_for_select([["All Sub Activities", ""]] + Array(@filter_sub_activity_options).map { |v| [v, v] }, params[:sub_activity]), {}, id: "dash_sub_activity", class: "form-select dashboard-filter-select", data: { dashboard_filter_select: true } %>
+        <%= f.select :sub_activity, options_for_select([["All Sub Activities", ""]] + Array(@filter_sub_activity_options).map { |v| [v, v] }, params[:sub_activity]), {}, id: "dash_sub_activity", class: "form-select dashboard-filter-select" %>
       </div>
 
       <%# FCO %>
@@ -435,7 +435,7 @@
                 @dashboard_fcoc_filter_value
               ),
               {},
-              id: "dash_fcoc", class: "form-select dashboard-filter-select", data: { dashboard_filter_select: true } %>
+              id: "dash_fcoc", class: "form-select dashboard-filter-select" %>
       </div>
 
       <%# TO -- the sub offices that exist under the FCO in view. The ICS list
@@ -449,7 +449,7 @@
                 @dashboard_to_filter_value
               ),
               {},
-              id: "dash_to", class: "form-select dashboard-filter-select", data: { dashboard_filter_select: true } %>
+              id: "dash_to", class: "form-select dashboard-filter-select" %>
       </div>
 
       <%# ICS Name (cascades from the selected activity, FCO, TO and Cluster Incharge) %>
@@ -461,7 +461,7 @@
                 params[:ics]
               ),
               {},
-              id: "dash_ics", class: "form-select dashboard-filter-select", data: { dashboard_filter_select: true } %>
+              id: "dash_ics", class: "form-select dashboard-filter-select" %>
       </div>
 
       <div class="dashboard-filter-actions">

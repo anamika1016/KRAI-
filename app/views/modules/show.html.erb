@@ -2336,7 +2336,7 @@
               <% list_field_keys = @module[:fields].to_h { |field| [field, field.parameterize(separator: "_")] } %>
               <% list_record_groups.each_with_index do |group_records, row_index| %>
                 <% record = group_records.first %>
-                <% grouped_farmer_ids = group_records.flat_map { |item| Array(item.data["selected_farmer_ids"]).map(&:to_s) }.reject(&:blank?).uniq %>
+                <% grouped_farmer_count = @slug == "training-form-list" ? record.data["selected_farmer_count"].to_i : group_records.flat_map { |item| Array(item.data["selected_farmer_ids"]).map(&:to_s) }.reject(&:blank?).uniq.size %>
                 <% grouped_main_activities = group_records.flat_map { |item| Array(item.data["main_activities"].presence || item.data["main_activity"].presence || item.data["training_topic"]) }.map(&:to_s).map(&:strip).reject(&:blank?).uniq %>
                 <% grouped_training_methods = group_records.flat_map { |item| Array(item.data["training_method"]) }.map(&:to_s).map(&:strip).reject(&:blank?).uniq %>
                 <% grouped_sub_activities = group_records.flat_map do |item|
@@ -2387,7 +2387,7 @@
                       <% value = grouped_main_activities.join(" • ") if field == "Main Activity" %>
                       <% value = grouped_sub_activities.join("\n") if field == "Sub Activity" %>
                       <% value = grouped_training_methods.join(" • ") if field == "Training Method" %>
-                      <% value = grouped_farmer_ids.size if ["Farmer Count", "Total Farmer Count"].include?(field) %>
+                      <% value = grouped_farmer_count if ["Farmer Count", "Total Farmer Count"].include?(field) %>
                     <% end %>
                     <% if @slug == "access-control-list" && field == "Module Name" %>
                       <% value = Array(record.data["module_names"].presence || value).compact_blank %>
@@ -2403,7 +2403,7 @@
                     <% if field == "Status" %>
                       <td><span class="status-pill <%= value == "Inactive" ? "inactive" : "active" %>"><%= value == "-" ? "Active" : value %></span></td>
                     <% elsif field == "Selected Farmers" %>
-                      <% selected_farmer_count = @slug == "training-form-list" ? grouped_farmer_ids.size : Array(record.data["selected_farmer_ids"]).map(&:to_s).reject(&:blank?).uniq.size %>
+                      <% selected_farmer_count = @slug == "training-form-list" ? grouped_farmer_count : Array(record.data["selected_farmer_ids"]).map(&:to_s).reject(&:blank?).uniq.size %>
                       <td>
                         <% if selected_farmer_count.positive? %>
                           <div class="table-actions">

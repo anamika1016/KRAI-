@@ -749,23 +749,6 @@ function initDeferredLayoutPage() {
     });
   });
 
-  // Auto-submit dashboard main filters when any dropdown changes
-  document.querySelectorAll("[data-dashboard-filter-select]").forEach((select) => {
-    if (select.dataset.dashboardFilterBound === "true") return;
-
-    select.dataset.dashboardFilterBound = "true";
-    select.addEventListener("change", () => {
-      const form = select.closest("form");
-      if (!form) return;
-
-      if (typeof form.requestSubmit === "function") {
-        form.requestSubmit();
-        return;
-      }
-      form.submit();
-    });
-  });
-
   document.querySelectorAll("[data-dashboard-activity-picker]").forEach((picker) => {
     if (picker.dataset.dashboardActivityBound === "true") return;
     picker.dataset.dashboardActivityBound = "true";

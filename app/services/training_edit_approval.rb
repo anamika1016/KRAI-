@@ -158,6 +158,11 @@ class TrainingEditApproval
     if pending_only
       scope = scope.where("data::jsonb ->> 'status' = 'Pending'")
       scope = visible_scope(scope, actor, include_pending_legacy_routing: true) unless actor["user_type"].to_s.casecmp("admin").zero?
+    elsif !actor["user_type"].to_s.casecmp("admin").zero?
+      # The approval list displays every status, but only revisions visible to
+      # this actor. Filter that same visibility rule in SQL before projecting
+      # JSON; keep the Ruby visible? check below as the final guard.
+      scope = visible_scope(scope, actor, include_pending_legacy_routing: true)
     end
     summaries = summary_scope(scope).order(id: :desc).to_a
     legacy_routing_ids = summaries.filter_map do |summary|

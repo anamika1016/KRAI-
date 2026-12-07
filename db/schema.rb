@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_07_090000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_07_103000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -346,12 +346,14 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_090000) do
     t.string "module_slug", null: false
     t.datetime "updated_at", null: false
     t.index "(((data)::jsonb -> 'approver_identities'::text))", name: "index_pending_training_edits_on_approver_identities", where: "(((module_slug)::text = 'training-form-edit-request'::text) AND (((data)::jsonb ->> 'status'::text) = 'Pending'::text))", using: :gin
+    t.index "(((data)::jsonb -> 'approver_identities'::text))", name: "index_training_edit_requests_on_approver_identities_all", where: "((module_slug)::text = 'training-form-edit-request'::text)", using: :gin
     t.index "(((data)::jsonb -> 'selected_farmer_ids'::text))", name: "index_training_forms_on_selected_farmer_ids", where: "((module_slug)::text = 'training-form'::text)", using: :gin
     t.index "(((data)::jsonb ->> 'bill_id'::text))", name: "index_module_records_bill_history_on_bill_id", where: "((module_slug)::text = 'jeevika-jankar-bill-approval-history'::text)"
     t.index "(((data)::jsonb ->> 'mobile_no'::text))", name: "index_module_records_new_users_on_mobile_no", where: "((module_slug)::text = 'new-user'::text)"
     t.index "(((data)::jsonb ->> 'record_id'::text))", name: "index_training_edit_requests_on_pending_record_id", where: "(((module_slug)::text = 'training-form-edit-request'::text) AND (((data)::jsonb ->> 'status'::text) = 'Pending'::text))"
     t.index "(((data)::jsonb ->> 'record_id'::text)), id DESC", name: "index_training_edit_requests_on_record_id_and_id", where: "((module_slug)::text = 'training-form-edit-request'::text)"
     t.index "(((data)::jsonb ->> 'requester_identity'::text))", name: "index_pending_training_edits_on_requester", where: "(((module_slug)::text = 'training-form-edit-request'::text) AND (((data)::jsonb ->> 'status'::text) = 'Pending'::text))"
+    t.index "(((data)::jsonb ->> 'requester_identity'::text))", name: "index_training_edit_requests_on_requester_identity", where: "((module_slug)::text = 'training-form-edit-request'::text)"
     t.index "(((data)::jsonb ->> 'select_vrp'::text))", name: "index_module_records_bills_on_select_vrp", where: "((module_slug)::text = 'jeevika-jankar-bill-process'::text)"
     t.index "(((data)::jsonb ->> 'target_mapping_id'::text))", name: "index_module_records_other_targets_on_target_mapping_id", where: "((module_slug)::text = ANY ((ARRAY['seed-distribution-target'::character varying, 'papl360-target'::character varying])::text[]))"
     t.index "(((data)::jsonb ->> 'user_name'::text))", name: "index_new_users_on_exact_user_name", where: "((module_slug)::text = 'new-user'::text)"
