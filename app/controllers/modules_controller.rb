@@ -1298,13 +1298,13 @@ class ModulesController < ApplicationController
       sub_activity_name: selected_sub_activity
     )
     participation_targets = training_participation_targets_for_week(participation_targets, selected_week) if selected_week.present?
-    participation_dashboard_counts = cached_training_participation_dashboard_counts(
+    participation_dashboard_counts = request.format.html? ? cached_training_participation_dashboard_counts(
       month_name: selected_month,
       fcoc_name: selected_fcoc,
       week_number: selected_week,
       main_activity_name: selected_main_activity,
       sub_activity_name: selected_sub_activity
-    )
+    ) : {}
     population_rows = nil
     target_map_rows = nil
     record_rows = nil
@@ -1357,52 +1357,57 @@ class ModulesController < ApplicationController
       record_rows = training_participation_farmer_rows_from_records(training_records)
       record_rows.select { |row| row[:status] == selected_status }
     end
-    mapped_sql_count, mapped_sql_popups = farmer_training_mapped_farmer_count_and_popups(
-      month_name: selected_month,
-      fcoc_name: selected_fcoc,
-      to_name: selected_to
-    )
-    no_training_sql_count, no_training_sql_popups = farmer_training_no_training_count_and_popups(
-      month_name: selected_month,
-      fcoc_name: selected_fcoc,
-      to_name: selected_to
-    )
-    yellow_sql_count, yellow_sql_popups = farmer_training_yellow_farmer_count_and_popups(
-      month_name: selected_month,
-      fcoc_name: selected_fcoc,
-      to_name: selected_to
-    )
-    green_sql_count, green_sql_popups = farmer_training_green_farmer_count_and_popups(
-      month_name: selected_month,
-      fcoc_name: selected_fcoc,
-      to_name: selected_to
-    )
+    if request.format.html?
+      mapped_sql_count, mapped_sql_popups = farmer_training_mapped_farmer_count_and_popups(
+        month_name: selected_month,
+        fcoc_name: selected_fcoc,
+        to_name: selected_to
+      )
+      no_training_sql_count, no_training_sql_popups = farmer_training_no_training_count_and_popups(
+        month_name: selected_month,
+        fcoc_name: selected_fcoc,
+        to_name: selected_to
+      )
+      yellow_sql_count, yellow_sql_popups = farmer_training_yellow_farmer_count_and_popups(
+        month_name: selected_month,
+        fcoc_name: selected_fcoc,
+        to_name: selected_to
+      )
+      green_sql_count, green_sql_popups = farmer_training_green_farmer_count_and_popups(
+        month_name: selected_month,
+        fcoc_name: selected_fcoc,
+        to_name: selected_to
+      )
 
-    @training_participation_totals = participation_dashboard_counts.slice(:green, :yellow, :red, :pending, :total)
-    @training_selected_week = selected_week
-    @training_unique_farmer_count = mapped_sql_count
-    @training_mapped_farmer_count = mapped_sql_count
-    @training_mapped_farmer_popups = mapped_sql_popups
-    @training_no_training_popups = no_training_sql_popups
-    @training_yellow_farmer_popups = yellow_sql_popups
-    @training_green_farmer_popups = green_sql_popups
-    @training_total_training_farmer_count = participation_dashboard_counts[:target_map_total].to_i
-    @training_completed_target_map_count = participation_dashboard_counts[:completed_target_map_total].to_i
-    @training_participation_totals[:unique] = mapped_sql_count
-    @training_participation_totals[:red] = no_training_sql_count
-    @training_participation_totals[:pending] = no_training_sql_count
-    @training_participation_totals[:yellow] = yellow_sql_count
-    @training_participation_totals[:green] = green_sql_count
-    @training_participation_totals[:total] = @training_total_training_farmer_count
-    @training_participation_totals[:completed_map] = @training_completed_target_map_count
+      @training_participation_totals = participation_dashboard_counts.slice(:green, :yellow, :red, :pending, :total)
+      @training_selected_week = selected_week
+      @training_unique_farmer_count = mapped_sql_count
+      @training_mapped_farmer_count = mapped_sql_count
+      @training_mapped_farmer_popups = mapped_sql_popups
+      @training_no_training_popups = no_training_sql_popups
+      @training_yellow_farmer_popups = yellow_sql_popups
+      @training_green_farmer_popups = green_sql_popups
+      @training_total_training_farmer_count = participation_dashboard_counts[:target_map_total].to_i
+      @training_completed_target_map_count = participation_dashboard_counts[:completed_target_map_total].to_i
+      @training_participation_totals[:unique] = mapped_sql_count
+      @training_participation_totals[:red] = no_training_sql_count
+      @training_participation_totals[:pending] = no_training_sql_count
+      @training_participation_totals[:yellow] = yellow_sql_count
+      @training_participation_totals[:green] = green_sql_count
+      @training_participation_totals[:total] = @training_total_training_farmer_count
+      @training_participation_totals[:completed_map] = @training_completed_target_map_count
+    end
     @training_selected_month = selected_month
     @training_selected_sub_activity = selected_sub_activity
     @training_selected_fcoc = selected_fcoc
     @training_selected_method = selected_training_method
+    # With no search, only the visible page needs coordinator/upload details.
+    # Search and downloads still enrich the complete filtered population.
+    enrichment_rows = training_participation_enrichment_rows(@training_participation_rows)
     # SQL-backed status lists already determine membership. Load only the
     # matching training records needed to populate coordinator/upload columns.
-    if training_records.empty? && @training_participation_rows.present?
-      display_farmer_ids = @training_participation_rows.flat_map do |row|
+    if training_records.empty? && enrichment_rows.present?
+      display_farmer_ids = enrichment_rows.flat_map do |row|
         [row[:farmer_id], *Array(row[:source_farmer_ids])]
       end.compact.map(&:to_s).reject(&:blank?).uniq
       training_records = dashboard_training_participation_records(
@@ -1419,7 +1424,7 @@ class ModulesController < ApplicationController
         end
       end
     end
-    enrich_training_participation_list_rows!(@training_participation_rows, training_records, participation_targets)
+    enrich_training_participation_list_rows!(enrichment_rows, training_records, participation_targets)
     @training_participation_search = params[:search].to_s.strip
     if @mapped_farmer_details
       columns = @mapped_farmer_details.columns | %w[training_register_urls training_photo_urls]
@@ -1488,11 +1493,8 @@ class ModulesController < ApplicationController
         )
       end
       format.zip do
-        send_data(
-          training_participation_attachments_zip(@training_participation_rows),
-          filename: "farmer-training-attachments-#{selected_status}-#{Time.current.strftime("%Y%m%d%H%M")}.zip",
-          type: "application/zip"
-        )
+        send_training_participation_attachments_zip(@training_participation_rows,
+          filename: "farmer-training-attachments-#{selected_status}-#{Time.current.strftime("%Y%m%d%H%M")}.zip")
       end
     end
   end
@@ -7798,6 +7800,15 @@ class ModulesController < ApplicationController
 
   # Enrich display fields only. SQL remains authoritative for list membership,
   # attendance counts and statuses. Index once instead of querying per farmer.
+  def training_participation_enrichment_rows(rows)
+    return rows unless request.format.html? && params[:search].to_s.strip.empty?
+
+    per_page = [[params[:per_page].present? ? params[:per_page].to_i : 20, 20].max, 500].min
+    total_pages = [(rows.size.to_f / per_page).ceil, 1].max
+    page = [[params[:page].to_i, 1].max, total_pages].min
+    rows.slice((page - 1) * per_page, per_page) || []
+  end
+
   def enrich_training_participation_list_rows!(rows, records, targets)
     rows_by_farmer = Array(rows).group_by { |row| row[:farmer_id].to_s }
     coordinators = Hash.new { |hash, id| hash[id] = [] }
@@ -8760,51 +8771,62 @@ class ModulesController < ApplicationController
     ]
   end
 
-  def training_participation_attachments_zip(rows)
-    files = training_participation_attachment_files(rows)
+  def send_training_participation_attachments_zip(rows, filename:)
+    paths = Enumerator.new do |output|
+      training_participation_attachment_paths(rows).each { |file| output << file[:path] }
+    end
+    stream_module_download(StreamingAttachmentZip.new(paths), filename: filename, type: "application/zip")
+  end
 
+  def training_participation_attachments_zip(rows)
     Zip::OutputStream.write_buffer do |zip|
-      files.each do |file|
+      training_participation_attachment_paths(rows).each do |file|
         zip.put_next_entry(file[:name])
-        zip.write(file[:content])
+        File.open(file[:path], "rb") { |input| IO.copy_stream(input, zip) }
       end
     end.string
   end
 
-  def training_participation_attachment_files(rows)
-    # One training session's register/photo upload is the same URL on every
-    # farmer row who attended it -- a session with 30 farmers read and zipped
-    # that file 30 times, ballooning the zip (and the time/memory to build it)
-    # well past what the distinct attachments actually need. Read each unique
-    # URL from disk once, no matter how many rows reference it.
-    seen_urls = {}
-    used_names = Hash.new(0)
+  def training_participation_attachment_paths(rows)
+    seen_paths = Set.new
+    used_names = Set.new
+    Array(rows).flat_map do |row|
+      Array(row[:training_register_urls]) + Array(row[:training_photo_urls])
+    end.filter_map do |url|
+      path = module_upload_attachment_path(url)
+      next unless path && seen_paths.add?(path.to_s)
 
-    Array(rows).each do |row|
-      attachment_urls = Array(row[:training_register_urls]) + Array(row[:training_photo_urls])
-      attachment_urls.each do |url|
-        next if url.blank? || seen_urls.key?(url)
-
-        seen_urls[url] = true
-      end
-    end
-
-    seen_urls.keys.filter_map do |url|
-      attachment = module_upload_attachment_file(url)
-      next if attachment.blank?
-
-      base_name = attachment[:name].presence || "attachment"
-      used_names[base_name] += 1
-      file_name = if used_names[base_name] > 1
+      base_name = path.basename.to_s
+      file_name = base_name
+      number = 1
+      until used_names.add?(file_name)
+        number += 1
         extension = File.extname(base_name)
-        stem = File.basename(base_name, extension)
-        "#{stem}-#{used_names[base_name]}#{extension}"
-      else
-        base_name
+        file_name = "#{File.basename(base_name, extension)}-#{number}#{extension}"
       end
-
-      { name: file_name, content: attachment[:content] }
+      { name: file_name, path: path }
     end
+  end
+
+  def training_participation_attachment_files(rows)
+    training_participation_attachment_paths(rows).map do |file|
+      { name: file[:name], content: file[:path].binread }
+    end
+  end
+
+  def module_upload_attachment_path(url)
+    return if url.blank?
+
+    path = URI.parse(url.to_s).path.to_s
+    return if path.blank?
+
+    public_root = Rails.root.join("public").realpath
+    candidate = public_root.join(path.delete_prefix("/")).realpath
+    return unless candidate.to_s.start_with?("#{public_root}/") && candidate.file?
+
+    candidate
+  rescue URI::InvalidURIError, Errno::ENOENT, Errno::ENOTDIR
+    nil
   end
 
   def module_upload_attachment_file(url)

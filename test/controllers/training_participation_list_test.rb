@@ -2,6 +2,44 @@ require "test_helper"
 require "ostruct"
 
 class TrainingParticipationListTest < ActiveSupport::TestCase
+  test "HTML enrichment loads only the requested page and clamps out of range pages" do
+    c = ModulesController.new
+    c.request = ActionDispatch::TestRequest.create
+    rows = 497.times.map { |id| { farmer_id: id.to_s } }
+    c.params = { page: 2 }
+    assert_equal rows.slice(20, 20), c.send(:training_participation_enrichment_rows, rows)
+    c.params = { page: 999 }
+    assert_equal rows.last(17), c.send(:training_participation_enrichment_rows, rows)
+  end
+
+  test "search and downloads enrich every filtered farmer" do
+    c = ModulesController.new
+    c.request = ActionDispatch::TestRequest.create
+    rows = 497.times.map { |id| { farmer_id: id.to_s } }
+    c.params = { search: "coordinator" }
+    assert_same rows, c.send(:training_participation_enrichment_rows, rows)
+    c.params = {}
+    %w[xlsx zip csv].each do |format|
+      c.request.set_header("action_dispatch.request.formats", [Mime[format]])
+      assert_same rows, c.send(:training_participation_enrichment_rows, rows)
+    end
+  end
+
+  test "attachment paths use only supplied rows and deduplicate the same file across URLs" do
+    c = ModulesController.new
+    Dir.mktmpdir("participation-", Rails.root.join("public")) do |directory|
+      selected = File.join(directory, "selected.pdf")
+      unrelated = File.join(directory, "unrelated.pdf")
+      File.binwrite(selected, "selected training")
+      File.binwrite(unrelated, "other ICS training")
+      url = selected.delete_prefix(Rails.root.join("public").to_s)
+      rows = [{ training_register_urls: [url, "http://test.host#{url}?download=1"], training_photo_urls: [url] }]
+      files = c.send(:training_participation_attachment_paths, rows)
+      assert_equal [File.realpath(selected)], files.map { |file| file[:path].to_s }
+      assert_equal ["selected.pdf"], files.map { |file| file[:name] }
+    end
+  end
+
   test "all four lists enrich matching farmers without changing counts or status" do
     controller = ModulesController.new
     controller.request = ActionDispatch::TestRequest.create
@@ -68,14 +106,15 @@ class TrainingParticipationListPageTest < ActionDispatch::IntegrationTest
       user_type: "admin", status: "Active")
     post login_path, params: { login: user.user_name, password: "secret" }
     %w[unique red yellow green].each do |status|
-      get farmer_training_participation_path, params: { status: status, training_month: "August", training_fcoc: "1004", search: "missing-farmer-name" }
+      get farmer_training_participation_path, params: { status: status, training_month: "August", training_fcoc: "1004", ics: "ICS One", search: "missing-farmer-name" }
       assert_response :success
       assert_select 'form[method="get"] input[name="search"][value="missing-farmer-name"]'
       assert_select 'input[name="training_month"][value="August"]'
       assert_select "th", text: "ClusterCoordinator"
       assert_select "th", text: "Training Register Upload"
       assert_select "th", text: "Training Photo Upload with Geo Tag"
-      assert_select 'a[href*="search=missing-farmer-name"][href*="xlsx"]'
+      assert_select 'a[href*="search=missing-farmer-name"][href*="ics=ICS+One"][href*="xlsx"]'
+      assert_select 'a[href*="search=missing-farmer-name"][href*="ics=ICS+One"][href*="zip"]'
     end
   end
 end

@@ -171,6 +171,27 @@ class TrainingParticipationYellowDateTest < ActiveSupport::TestCase
     })
   end
 
+  test "ICS filter excludes other ICS farmers from green and yellow export populations" do
+    other = Afl.create!(farmer_name: "Other ICS Farmer", fco_id: "1004", fco: "Sausar",
+      ics_id: "ics-2", ics_name: "ICS Two", village_id: "v2", village_name: "Other Village")
+    ModuleRecord.create!(module_slug: "training-form", data: {
+      "month" => "October", "training_date" => "2026-10-30", "main_activity" => "Farmers' Training",
+      "selected_farmer_ids" => [other.id.to_s]
+    })
+    @controller.params = { ics: "ICS One" }
+    rows = yellow_rows
+    assert_includes rows.map { |row| row[:farmer_id].to_s }, @farmer.id.to_s
+    refute_includes rows.map { |row| row[:farmer_id].to_s }, other.id.to_s
+
+    ModuleRecord.create!(module_slug: "training-form", data: {
+      "month" => "October", "training_date" => "2026-10-29", "main_activity" => "Farmers' Training",
+      "selected_farmer_ids" => [@farmer.id.to_s, other.id.to_s]
+    })
+    green = @controller.send(:farmer_training_participation_rows_from_sql,
+      "green", month_name: "October", fcoc_name: "Sausar")
+    assert_equal [@farmer.id.to_s], green.map { |row| row[:farmer_id].to_s }
+  end
+
   test "the Only 1 Training list shows the JJ's date the way the Training Form List does" do
     row = yellow_rows.find { |candidate| candidate[:farmer_id].to_s == @farmer.id.to_s }
     skip "query returned no yellow row in this environment" if row.nil?
