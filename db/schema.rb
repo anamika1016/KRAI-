@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_07_103000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_07_123000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -347,6 +347,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_103000) do
     t.datetime "updated_at", null: false
     t.index "(((data)::jsonb -> 'approver_identities'::text))", name: "index_pending_training_edits_on_approver_identities", where: "(((module_slug)::text = 'training-form-edit-request'::text) AND (((data)::jsonb ->> 'status'::text) = 'Pending'::text))", using: :gin
     t.index "(((data)::jsonb -> 'approver_identities'::text))", name: "index_training_edit_requests_on_approver_identities_all", where: "((module_slug)::text = 'training-form-edit-request'::text)", using: :gin
+    t.index "((data)::jsonb)", name: "index_module_records_on_data_jsonb_keys", using: :gin
     t.index "(((data)::jsonb -> 'selected_farmer_ids'::text))", name: "index_training_forms_on_selected_farmer_ids", where: "((module_slug)::text = 'training-form'::text)", using: :gin
     t.index "(((data)::jsonb ->> 'bill_id'::text))", name: "index_module_records_bill_history_on_bill_id", where: "((module_slug)::text = 'jeevika-jankar-bill-approval-history'::text)"
     t.index "(((data)::jsonb ->> 'mobile_no'::text))", name: "index_module_records_new_users_on_mobile_no", where: "((module_slug)::text = 'new-user'::text)"
@@ -367,6 +368,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_103000) do
     t.index "lower(btrim(((data)::jsonb ->> 'month'::text)))", name: "index_training_forms_on_normalized_month", where: "((module_slug)::text = 'training-form'::text)"
     t.index "lower(btrim(((data)::jsonb ->> 'month'::text))), lower(btrim(((data)::jsonb ->> 'main_activity'::text))), lower(btrim(((data)::jsonb ->> 'fco_name'::text)))", name: "index_module_records_on_month_activity_fco"
     t.index "lower(btrim(((data)::jsonb ->> 'month'::text))), lower(btrim(COALESCE(((data)::jsonb ->> 'main_activity'::text), ''::text)))", name: "index_training_forms_on_month_and_main_activity", where: "((module_slug)::text = 'training-form'::text)"
+    t.index "lower(btrim(COALESCE(((data)::jsonb ->> 'main_activity_type'::text), ''::text))), lower(btrim(COALESCE(((data)::jsonb ->> 'month'::text), ''::text))), lower(btrim(COALESCE(((data)::jsonb ->> 'main_activity'::text), ''::text)))", name: "index_training_forms_on_type_month_activity", where: "((module_slug)::text = 'training-form'::text)"
     t.index "lower(btrim(((data)::jsonb ->> 'record_state'::text)))", name: "index_module_records_bills_on_normalized_record_state", where: "((module_slug)::text = 'jeevika-jankar-bill-process'::text)"
     t.index "lower(btrim(((data)::jsonb ->> 'status'::text)))", name: "index_module_records_bills_on_normalized_status", where: "((module_slug)::text = 'jeevika-jankar-bill-process'::text)"
     t.index "lower(btrim(((data)::jsonb ->> 'status'::text)))", name: "index_module_records_on_slug_normalized_status", where: "((module_slug)::text = ANY ((ARRAY['access-control'::character varying, 'new-user'::character varying, 'training-form'::character varying, 'seed-distribution-target'::character varying, 'papl360-target'::character varying])::text[]))"

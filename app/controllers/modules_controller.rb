@@ -11133,10 +11133,8 @@ class ModulesController < ApplicationController
       visible_record_ids.uniq!
       return {} if visible_record_ids.empty?
 
-      scope = ModuleRecord.where(module_slug: TrainingEditApproval::SLUG)
-        .where("data::jsonb ->> 'record_id' IN (?)", visible_record_ids)
-      TrainingEditApproval.summary_scope(scope, latest_per_record: true)
-        .to_a.each_with_object({}) do |revision, index|
+      TrainingEditApproval.latest_summaries_for_record_ids(visible_record_ids)
+        .each_with_object({}) do |revision, index|
           index[revision.data["record_id"].to_s] ||= revision
         end
     end
@@ -11904,18 +11902,19 @@ class ModulesController < ApplicationController
   end
 
   def preload_bill_approval_histories(records)
-    bill_ids = Array(records).map { |record| record.id.to_s }.reject(&:blank?).uniq
+    bill_ids = Array(records).map { |record| (record.respond_to?(:id) ? record.id : record).to_s }.reject(&:blank?).uniq
     return if bill_ids.empty?
-    if @jeevika_bill_visible_record_ids.present? && (bill_ids - @jeevika_bill_visible_record_ids).empty?
-      return
-    end
+
+    loaded_ids = (@jeevika_bill_approval_history_loaded_ids ||= Set.new)
+    missing_bill_ids = bill_ids.reject { |bill_id| loaded_ids.include?(bill_id) }
+    return if missing_bill_ids.empty?
 
     history = ModuleRecord.where(module_slug: "jeevika-jankar-bill-approval-history")
-      .where("data::jsonb ->> 'bill_id' IN (?)", bill_ids)
+      .where("data::jsonb ->> 'bill_id' IN (?)", missing_bill_ids)
       .order(created_at: :asc)
       .group_by { |entry| entry.data["bill_id"].to_s }
-    @jeevika_bill_approval_history_by_bill_id = history
-    @jeevika_bill_visible_record_ids = bill_ids
+    @jeevika_bill_approval_history_by_bill_id = (@jeevika_bill_approval_history_by_bill_id || {}).merge(history)
+    loaded_ids.merge(missing_bill_ids)
   end
 
   def jeevika_bill_payment_month_options(records)
@@ -12607,18 +12606,18 @@ class ModulesController < ApplicationController
   def jeevika_bill_approval_history(record)
     return [] unless model_ready?(:ModuleRecord)
 
+    visible_ids = Array(@jeevika_bill_visible_record_ids)
+    to_load = if @jeevika_bill_approval_history_loaded_ids.blank? && visible_ids.any?
+      visible_ids
+    else
+      [record]
+    end
+    preload_bill_approval_histories(to_load)
     jeevika_bill_approval_history_by_bill_id[record.id.to_s] || []
   end
 
   def jeevika_bill_approval_history_by_bill_id
-    @jeevika_bill_approval_history_by_bill_id ||= begin
-      scope = ModuleRecord
-      .where(module_slug: "jeevika-jankar-bill-approval-history")
-      .order(created_at: :asc)
-      bill_ids = Array(@jeevika_bill_visible_record_ids).map(&:to_s).reject(&:blank?)
-      scope = scope.where("data::jsonb ->> 'bill_id' IN (?)", bill_ids) if bill_ids.any?
-      scope.group_by { |history| history.data["bill_id"].to_s }
-    end
+    @jeevika_bill_approval_history_by_bill_id ||= {}
   end
 
   def jeevika_bill_current_approval_step(record)
@@ -17076,7 +17075,8 @@ class ModulesController < ApplicationController
 
     load_options = lambda do
       active_module_records_scope_for_all_modules
-        .where("jsonb_exists_any(data::jsonb, ARRAY[?]::text[])", candidate_keys)
+        .where("data::jsonb ?| ARRAY[:generic_field_candidate_keys]::text[]",
+          generic_field_candidate_keys: candidate_keys)
         .order(created_at: :desc)
         .pluck(:module_slug, Arel.sql(module_record_json_projection(candidate_keys)))
     end
@@ -17152,7 +17152,14 @@ class ModulesController < ApplicationController
     pairs = Array(keys).uniq.map do |key|
       "#{ActiveRecord::Base.connection.quote(key.to_s)}, module_records.data::jsonb -> #{ActiveRecord::Base.connection.quote(key.to_s)}"
     end
-    "jsonb_build_object(#{pairs.join(', ')})::text"
+    return "'{}'::jsonb::text" if pairs.empty?
+
+    # PostgreSQL caps function calls at 100 arguments. A build_object pair
+    # consumes two arguments, and generic forms can project more than 50 keys.
+    # Concatenating smaller JSONB objects preserves the original JSON values
+    # while keeping every function call below that limit.
+    projections = pairs.each_slice(40).map { |chunk| "jsonb_build_object(#{chunk.join(', ')})" }
+    "(#{projections.join(' || ')})::text"
   end
 
   def approver_options
