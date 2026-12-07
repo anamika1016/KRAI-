@@ -170,10 +170,11 @@ class TrainingEditApproval
   def self.pending_visible_scope(scope, actor)
     aliases = actor_usernames(actor)
     identity_value = identity(actor)
+    normalized_approver_value = "TRANSLATE(approver.value, CHR(9) || CHR(10) || CHR(11) || CHR(12) || CHR(13), '     ')"
     normalized_approver = <<~SQL.squish
       LOWER(BTRIM(REGEXP_REPLACE(
-        REGEXP_REPLACE(approver.value, '[[:space:]]*[(][^)]*[)][[:space:]]*$', ''),
-        '[[:space:]]+', ' ', 'g'
+        REGEXP_REPLACE(#{normalized_approver_value}, ' *[(][^)]*[)] *$', ''),
+        ' +', ' ', 'g'
       )))
     SQL
     legacy_approver_match = if aliases.any?

@@ -257,7 +257,6 @@ module ApplicationHelper
         ["Training Form Edit Approval List", :route, :training_edit_approvals_path],
         ["Other Target", :module, "other-target"],
         ["Other Target List", :module, "other-target-list"],
-        ["Farmer Participation Report", :route, :farmer_participation_report_path]
       ]
     },
     # {
@@ -665,7 +664,6 @@ module ApplicationHelper
         ["Training Form Edit Approval List", :route, :training_edit_approvals_path],
         ["Other Target", :module, "other-target"],
         ["Other Target List", :module, "other-target-list"],
-        ["Farmer Participation Report", :route, :farmer_participation_report_path]
         ]
       },
       {

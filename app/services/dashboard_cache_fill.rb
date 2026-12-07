@@ -2,7 +2,7 @@ require "digest"
 require "monitor"
 
 # Bound lock memory while coalescing simultaneous cold-cache requests in a Puma
-# worker. Rails.cache remains authoritative, including its existing TTL/version.
+# worker. DashboardQueryCache owns the short-lived process-local values.
 class DashboardCacheFill
   LOCKS = Array.new(64) { Monitor.new }.freeze
 

@@ -95,15 +95,10 @@ class UsersController < ApplicationController
   def user_form_options_payload
     return empty_user_form_options_payload unless defined?(ModuleRecord) && ModuleRecord.table_exists?
 
-    version = Rails.cache.fetch("users/form-options/data-version", expires_in: 5.seconds) do
-      ModuleRecord.where(module_slug: FORM_OPTION_SLUGS)
-        .pick(Arel.sql("MAX(id)"), Arel.sql("MAX(updated_at)"))
-    end
-    cache_key = ["users/form-options", version.first, version.last&.utc&.iso8601(6)]
+    version = DashboardQueryCache.table_version(ModuleRecord, module_slug: FORM_OPTION_SLUGS)
+    return build_user_form_options_payload if version.nil?
 
-    # The MAX-based version notices inserts and updates. A short result TTL
-    # also makes deleted option records disappear promptly.
-    Rails.cache.fetch(cache_key, expires_in: 10.seconds) { build_user_form_options_payload }
+    DashboardQueryCache.fetch("users/form-options", versions: [version]) { build_user_form_options_payload }
   end
 
   def build_user_form_options_payload

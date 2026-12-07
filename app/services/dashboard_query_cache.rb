@@ -5,40 +5,58 @@ class DashboardQueryCache
   # updates but cannot notice deletion of a non-maximum row. Keep cached
   # results short-lived so deletions also become visible promptly.
   CACHE_TTL = 10.seconds
-  VERSION_TTL = 10.seconds
+  MAX_ENTRIES = 64
+  CACHE_LOCK = Mutex.new
+  CACHE = {}
 
   def self.fetch(key, versions:)
     return yield if Array(versions).any?(&:nil?)
 
     cache_key = ["dashboard/report-query/v1", key, versions]
-    computation_started = false
-    computed = false
-    computed_value = nil
     DashboardCacheFill.synchronize(cache_key) do
-      Rails.cache.fetch(cache_key, expires_in: CACHE_TTL) do
-        computation_started = true
-        computed_value = yield
-        computed = true
-        computed_value
-      end
+      local_fetch(cache_key) { yield }
     end
   rescue StandardError => e
-    return computed_value if computed
-    raise if computation_started
-
     Rails.logger.warn("Dashboard report cache failed: #{e.class} - #{e.message}")
-    yield
+    raise
   end
 
   def self.table_version(model_class, module_slug: nil)
     table_name = model_class.table_name
     version_key = ["dashboard/report-table-version/v1", table_name, module_slug]
-    Rails.cache.fetch(version_key, expires_in: VERSION_TTL) do
+    fetch(version_key, versions: ["short-lived"]) do
       scope = module_slug.present? ? model_class.where(module_slug: module_slug) : model_class.all
-      [scope.maximum(:id), scope.maximum(:updated_at)&.utc&.iso8601(6)]
+      scope.pick(
+        Arel.sql("COUNT(*)"),
+        Arel.sql("COALESCE(MAX(id), 0)"),
+        Arel.sql("COALESCE(EXTRACT(EPOCH FROM MAX(updated_at))::bigint, 0)")
+      ).join(":")
     end
   rescue StandardError => e
     Rails.logger.warn("Dashboard report table version failed: #{e.class} - #{e.message}")
     nil
   end
+
+  def self.local_fetch(key)
+    now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    cached = CACHE_LOCK.synchronize do
+      entry = CACHE[key]
+      if entry && entry[0] > now
+        entry
+      else
+        CACHE.delete(key)
+        nil
+      end
+    end
+    return cached[1] if cached
+
+    value = yield
+    CACHE_LOCK.synchronize do
+      CACHE.delete_if { |_cached_key, entry| entry[0] <= now }
+      CACHE.shift while CACHE.size >= MAX_ENTRIES
+      CACHE[key] = [now + CACHE_TTL, value]
+    end
+    value
+  end
+  private_class_method :local_fetch
 end

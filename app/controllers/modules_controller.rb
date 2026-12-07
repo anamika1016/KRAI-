@@ -3825,15 +3825,16 @@ class ModulesController < ApplicationController
   def approved_other_target_records_scope(scope)
     deleted_keys = %w[deleted is_deleted discarded]
     deleted_keys.each do |key|
-      value = "LOWER(REGEXP_REPLACE(COALESCE(data::jsonb ->> '#{key}', ''), '^[[:space:]]+|[[:space:]]+$', '', 'g'))"
+      value = "LOWER(BTRIM(TRANSLATE(COALESCE(data::jsonb ->> '#{key}', ''), CHR(9) || CHR(10) || CHR(11) || CHR(12) || CHR(13), '     ')))"
       scope = scope.where.not("#{value} IN ('1', 'true', 'yes', 'deleted')")
     end
 
     present_status = lambda do |key|
       value = "data::jsonb -> '#{key}'"
       text = "data::jsonb ->> '#{key}'"
-      blank = "#{value} IS NULL OR #{value} IN ('null'::jsonb, 'false'::jsonb, '[]'::jsonb, '{}'::jsonb) OR (jsonb_typeof(#{value}) = 'string' AND REGEXP_REPLACE(COALESCE(#{text}, ''), '^[[:space:]]+|[[:space:]]+$', '', 'g') = '')"
-      "CASE WHEN #{blank} THEN NULL ELSE REGEXP_REPLACE(#{text}, '^[[:space:]]+|[[:space:]]+$', '', 'g') END"
+      normalized_text = "BTRIM(TRANSLATE(COALESCE(#{text}, ''), CHR(9) || CHR(10) || CHR(11) || CHR(12) || CHR(13), '     '))"
+      blank = "#{value} IS NULL OR #{value} IN ('null'::jsonb, 'false'::jsonb, '[]'::jsonb, '{}'::jsonb) OR (jsonb_typeof(#{value}) = 'string' AND #{normalized_text} = '')"
+      "CASE WHEN #{blank} THEN NULL ELSE #{normalized_text} END"
     end
     status = "LOWER(COALESCE(#{present_status.call('approval_status')}, #{present_status.call('approval_state')}, #{present_status.call('status')}, ''))"
     scope.where("#{status} = '' OR (#{status} NOT LIKE '%reject%' AND #{status} NOT LIKE '%return%' AND #{status} NOT LIKE '%pending%' AND #{status} <> 'inactive' AND (#{status} = 'active' OR #{status} LIKE '%approved%'))")
@@ -6249,7 +6250,7 @@ class ModulesController < ApplicationController
   # instantiated so dashboards avoid parsing rejected and returned snapshots.
   def countable_training_module_records_scope(scope)
     %w[status approval_status approval_state].each do |key|
-      value = "LOWER(REGEXP_REPLACE(COALESCE(data::jsonb ->> '#{key}', ''), '^[[:space:]]+|[[:space:]]+$', '', 'g'))"
+      value = "LOWER(BTRIM(TRANSLATE(COALESCE(data::jsonb ->> '#{key}', ''), CHR(9) || CHR(10) || CHR(11) || CHR(12) || CHR(13), '     ')))"
       scope = scope.where.not("#{value} LIKE '%reject%'")
         .where.not("#{value} LIKE '%return%'")
         .where.not("#{value} = 'inactive'")
@@ -6409,7 +6410,7 @@ class ModulesController < ApplicationController
     return training_participation_dashboard_counts_uncached(month_name: month_name, fcoc_name: fcoc_name, week_number: week_number, main_activity_name: main_activity_name, sub_activity_name: sub_activity_name) if cache_key.blank?
 
     DashboardCacheFill.synchronize(cache_key) do
-      Rails.cache.fetch(cache_key, expires_in: 30.minutes) do
+      DashboardQueryCache.fetch(cache_key, versions: [cache_key]) do
         training_participation_dashboard_counts_uncached(month_name: month_name, fcoc_name: fcoc_name, week_number: week_number, main_activity_name: main_activity_name, sub_activity_name: sub_activity_name)
       end
     end
@@ -6426,7 +6427,7 @@ class ModulesController < ApplicationController
 
     key = "#{base_key}/aux/#{name}/#{normalize_dashboard_text(to_name)}"
     DashboardCacheFill.synchronize(key) do
-      Rails.cache.fetch(key, expires_in: 30.minutes) { yield }
+      DashboardQueryCache.fetch(key, versions: [base_key]) { yield }
     end
   end
 
@@ -6494,19 +6495,13 @@ class ModulesController < ApplicationController
   def dashboard_table_version(model_class)
     return unless model_ready?(model_class.name)
 
-    Rails.cache.fetch(["dashboard/table-version", model_class.table_name], expires_in: 1.minute) do
-      version = model_class.pick(Arel.sql("COUNT(*)"), Arel.sql("COALESCE(MAX(id), 0)"), Arel.sql("COALESCE(EXTRACT(EPOCH FROM MAX(updated_at))::bigint, 0)"))
-      version.join(":")
-    end
+    DashboardQueryCache.table_version(model_class)
   end
 
   def dashboard_module_record_version(module_slug)
     return unless model_ready?(:ModuleRecord)
 
-    Rails.cache.fetch(["dashboard/module-record-version", module_slug], expires_in: 1.minute) do
-      version = ModuleRecord.where(module_slug: module_slug).pick(Arel.sql("COUNT(*)"), Arel.sql("COALESCE(MAX(id), 0)"), Arel.sql("COALESCE(EXTRACT(EPOCH FROM MAX(updated_at))::bigint, 0)"))
-      version.join(":")
-    end
+    DashboardQueryCache.table_version(ModuleRecord, module_slug: module_slug)
   end
 
   def training_participation_dashboard_counts(month_name:, fcoc_name:, records:, targets: nil, week_number: nil)
@@ -7348,7 +7343,7 @@ class ModulesController < ApplicationController
 
     key = [base_key, "rows", status, normalize_dashboard_text(to_name)].join("/")
     DashboardCacheFill.synchronize(key) do
-      Rails.cache.fetch(key, expires_in: 15.minutes) do
+      DashboardQueryCache.fetch(key, versions: [base_key]) do
         farmer_training_participation_rows_from_sql(
           status, month_name: month_name, fcoc_name: fcoc_name,
           week_number: week_number, to_name: to_name
@@ -11086,7 +11081,7 @@ class ModulesController < ApplicationController
   end
 
   def active_module_records_scope_for_all_modules
-    normalized = ->(key) { "LOWER(REGEXP_REPLACE(COALESCE(data::jsonb ->> '#{key}', ''), '^[[:space:]]+|[[:space:]]+$', '', 'g'))" }
+    normalized = ->(key) { "LOWER(BTRIM(TRANSLATE(COALESCE(data::jsonb ->> '#{key}', ''), CHR(9) || CHR(10) || CHR(11) || CHR(12) || CHR(13), '     ')))" }
     ModuleRecord
       .where.not("#{normalized.call('deleted')} IN (?)", %w[1 true yes deleted])
       .where.not("#{normalized.call('is_deleted')} IN (?)", %w[1 true yes deleted])
@@ -16953,11 +16948,9 @@ class ModulesController < ApplicationController
     version = generic_field_options_data_version
     return @generic_field_options_cache[cache_key] = build_options.call if version.blank?
 
-    shared_key = ["module-records/generic-field-options/v1", cache_key, version]
-    @generic_field_options_cache[cache_key] = DashboardCacheFill.synchronize(shared_key) do
-      # The version catches inserts and updates; short expiry also covers
-      # deletions, which MAX(id)/MAX(updated_at) cannot detect.
-      Rails.cache.fetch(shared_key, expires_in: 10.seconds) { build_options.call }
+    shared_key = ["module-records/generic-field-options/v1", cache_key]
+    @generic_field_options_cache[cache_key] = DashboardQueryCache.fetch(shared_key, versions: [version]) do
+      build_options.call
     end
   end
 
@@ -16965,9 +16958,7 @@ class ModulesController < ApplicationController
   # version keeps all existing values and filters, while the short version TTL
   # makes newly saved choices visible promptly.
   def generic_field_options_data_version
-    Rails.cache.fetch("module-records/generic-field-options/data-version", expires_in: 5.seconds) do
-      [ModuleRecord.maximum(:id), ModuleRecord.maximum(:updated_at)&.utc&.iso8601(6)].join(":")
-    end
+    DashboardQueryCache.table_version(ModuleRecord)
   rescue StandardError => e
     Rails.logger.warn("Generic module field option version failed: #{e.class} - #{e.message}")
     nil
