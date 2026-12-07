@@ -27,9 +27,8 @@ class DashboardQueryCache
     fetch(version_key, versions: ["short-lived"]) do
       scope = module_slug.present? ? model_class.where(module_slug: module_slug) : model_class.all
       scope.pick(
-        Arel.sql("COUNT(*)"),
         Arel.sql("COALESCE(MAX(id), 0)"),
-        Arel.sql("COALESCE(EXTRACT(EPOCH FROM MAX(updated_at))::bigint, 0)")
+        Arel.sql("COALESCE(MAX(updated_at), TIMESTAMP 'epoch')")
       ).join(":")
     end
   rescue StandardError => e

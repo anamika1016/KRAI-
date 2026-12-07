@@ -10972,6 +10972,7 @@ class ModulesController < ApplicationController
     return [] unless ModuleRecord.table_exists?
 
     scope = bill_list_records_scope
+    scope = pending_bill_candidate_records_scope(scope) if @slug == "jeevika-jankar-pending-bill-list"
     records = scope.to_a
     if record_source_slug == "jeevika-jankar-bill-process"
       records = if ["jeevika-jankar-payment-list", "jeevika-jankar-payment-list-detail"].include?(@slug) && jeevika_jankar_payment_module_access?(@slug)
@@ -10991,6 +10992,22 @@ class ModulesController < ApplicationController
     return records.sort_by { |record| jeevika_bill_list_sort_value(record) } if @slug == "jeevika-jankar-bill-list"
 
     records.sort_by { |record| module_record_sort_value(record) }
+  end
+
+  # jeevika_bill_status_label can return a pending label only when the saved
+  # status contains "pending" or approval history has started. Keep its Ruby
+  # checks as the final filter, while avoiding JSON parsing for unrelated bills.
+  def pending_bill_candidate_records_scope(scope)
+    scope.where(<<~SQL.squish)
+      LOWER(COALESCE(module_records.data::jsonb ->> 'status', '')) LIKE '%pending%'
+      OR EXISTS (
+        SELECT 1
+        FROM module_records bill_history
+        WHERE bill_history.module_slug = 'jeevika-jankar-bill-approval-history'
+          AND bill_history.data::jsonb ->> 'bill_id' = module_records.id::text
+          AND bill_history.data::jsonb ->> 'action' IN ('Sent for Approval', 'Approved')
+      )
+    SQL
   end
 
   # The Jeevika Jankar Bill List renders a per-bill summary (activity names, totals)
@@ -11032,13 +11049,10 @@ class ModulesController < ApplicationController
     @training_edit_revisions_by_record ||= begin
       scope = ModuleRecord.where(module_slug: TrainingEditApproval::SLUG)
       if @records
-        record_ids = @records.map { |item| item.id.to_s }
-        return {} if record_ids.empty?
-
-        scope = scope.where("data::jsonb ->> 'record_id' IN (?)", record_ids)
+        return {} if @records.empty?
       end
-      TrainingEditApproval.summary_scope(scope)
-        .order(id: :desc).to_a.each_with_object({}) do |revision, index|
+      TrainingEditApproval.summary_scope(scope, latest_per_record: true)
+        .to_a.each_with_object({}) do |revision, index|
           index[revision.data["record_id"].to_s] ||= revision
         end
     end
@@ -11752,6 +11766,7 @@ class ModulesController < ApplicationController
       summary = jeevika_bill_summary(record)
       approval_history = jeevika_bill_approval_history(record)
       status = jeevika_bill_status_label(record)
+      totals = jeevika_bill_list_totals(record)
       {
         id: record.id,
         edit_path: edit_module_record_path("jeevika-jankar-bill-process", record),
@@ -11779,11 +11794,29 @@ class ModulesController < ApplicationController
         bill_month: data["bill_month"].presence || "-",
         activity_groups: summary[:activity_groups].presence || "-",
         activity_names: summary[:activity_names].presence || "-",
-        target: jeevika_jankar_bill_total_target(record),
-        achievement: jeevika_jankar_bill_total_achievement(record),
+        target: totals[:target],
+        achievement: totals[:achievement],
         amount: jeevika_jankar_bill_total_payment(record)
       }
     end
+  end
+
+  def jeevika_bill_list_totals(record)
+    summary = jeevika_jankar_bill_process_totals(record)
+    return { target: summary[:target], achievement: summary[:achievement] } if summary
+
+    totals = jeevika_bill_item_totals(record.data["bill_items"])
+    if totals[:has_items]
+      return {
+        target: dashboard_quantity(totals[:target]),
+        achievement: dashboard_quantity(totals[:achievement])
+      }
+    end
+
+    {
+      target: record.data["total_target"].presence || "0",
+      achievement: record.data["total_achievement"].presence || "0"
+    }
   end
 
   def preload_bill_approval_histories(records)
@@ -16932,31 +16965,31 @@ class ModulesController < ApplicationController
       "#{key.delete_prefix('select_')}_name"
     ].uniq
 
-    build_options = lambda do
+    load_options = lambda do
       active_module_records_scope_for_all_modules
-        .where.not(module_slug: @slug || current_slug)
         .where("jsonb_exists_any(data::jsonb, ARRAY[?]::text[])", candidate_keys)
         .order(created_at: :desc)
-        .pluck(Arel.sql(module_record_json_projection(candidate_keys)))
-        .flat_map do |data|
-          data = JSON.parse(data) if data.is_a?(String)
-          candidate_keys.filter_map { |candidate| data[candidate].presence }
-        end
-        .uniq
+        .pluck(:module_slug, Arel.sql(module_record_json_projection(candidate_keys)))
+    end
+    build_options = lambda do |rows|
+      rows.each_with_object([]) do |(module_slug, data), values|
+        next if module_slug == (@slug || current_slug)
+
+        data = JSON.parse(data) if data.is_a?(String)
+        values.concat(candidate_keys.filter_map { |candidate| data[candidate].presence })
+      end.uniq
     end
 
     version = generic_field_options_data_version
-    return @generic_field_options_cache[cache_key] = build_options.call if version.blank?
+    return @generic_field_options_cache[cache_key] = build_options.call(load_options.call) if version.blank?
 
-    shared_key = ["module-records/generic-field-options/v1", cache_key]
-    @generic_field_options_cache[cache_key] = DashboardQueryCache.fetch(shared_key, versions: [version]) do
-      build_options.call
-    end
+    shared_key = ["module-records/generic-field-options/v2", field.to_s]
+    option_rows = DashboardQueryCache.fetch(shared_key, versions: [version]) { load_options.call }
+    @generic_field_options_cache[cache_key] = build_options.call(option_rows)
   end
 
-  # Cross-request cache for the unscoped option lookup. The indexed table
-  # version keeps all existing values and filters, while the short version TTL
-  # makes newly saved choices visible promptly.
+  # Cross-request cache shares the candidate rows across forms. The current
+  # module is still excluded when each form builds its own option list.
   def generic_field_options_data_version
     DashboardQueryCache.table_version(ModuleRecord)
   rescue StandardError => e

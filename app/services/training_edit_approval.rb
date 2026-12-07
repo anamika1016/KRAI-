@@ -117,24 +117,38 @@ class TrainingEditApproval
 
   # Lists and badges need routing metadata, not image evidence or training snapshots.
   # Projected revisions are read-only; routing and decisions use complete records.
-  def self.summary_scope(scope = ModuleRecord.where(module_slug: SLUG))
-    scope.select(:id, :module_slug, :created_at, :updated_at)
-      # Approval queues only need routing and list display fields. Construct a
-      # small JSON object instead of subtracting large before/proposed/evidence
-      # snapshots from every revision row in SQL.
-      .select(<<~SQL.squish)
-        jsonb_strip_nulls(jsonb_build_object(
-          'record_id', module_records.data::jsonb -> 'record_id',
-          'requester_identity', module_records.data::jsonb -> 'requester_identity',
-          'requester', module_records.data::jsonb -> 'requester',
-          'status', module_records.data::jsonb -> 'status',
-          'step', module_records.data::jsonb -> 'step',
-          'approvers', module_records.data::jsonb -> 'approvers',
-          'approver_identities', module_records.data::jsonb -> 'approver_identities',
-          'approval_role', module_records.data::jsonb -> 'approval_role'
-        ))::text AS data
+  def self.summary_scope(scope = ModuleRecord.where(module_slug: SLUG), latest_per_record: false)
+    projection = <<~SQL.squish
+      jsonb_strip_nulls(jsonb_build_object(
+        'record_id', module_records.data::jsonb -> 'record_id',
+        'requester_identity', module_records.data::jsonb -> 'requester_identity',
+        'requester', module_records.data::jsonb -> 'requester',
+        'status', module_records.data::jsonb -> 'status',
+        'step', module_records.data::jsonb -> 'step',
+        'approvers', module_records.data::jsonb -> 'approvers',
+        'approver_identities', module_records.data::jsonb -> 'approver_identities',
+        'approval_role', module_records.data::jsonb -> 'approval_role'
+      ))::text AS data
+    SQL
+
+    if latest_per_record
+      # Training Form List displays only the newest revision for each record.
+      # DISTINCT ON plus id DESC keeps that exact choice without loading the
+      # entire revision history into Ruby.
+      scope.select(Arel.sql(<<~SQL.squish))
+        DISTINCT ON (module_records.data::jsonb ->> 'record_id')
+        module_records.id, module_records.module_slug, module_records.created_at,
+        module_records.updated_at, #{projection}
       SQL
-      .readonly
+        .reorder(Arel.sql("(module_records.data::jsonb ->> 'record_id'), module_records.id DESC"))
+        .readonly
+    else
+      scope.select(:id, :module_slug, :created_at, :updated_at)
+        # Approval queues only need routing and list display fields. Construct
+        # a small JSON object instead of loading large snapshots.
+        .select(projection)
+        .readonly
+    end
   end
 
   def self.summaries_for(actor, pending_only: false)
@@ -143,7 +157,7 @@ class TrainingEditApproval
     scope = ModuleRecord.where(module_slug: SLUG)
     if pending_only
       scope = scope.where("data::jsonb ->> 'status' = 'Pending'")
-      scope = pending_visible_scope(scope, actor) unless actor["user_type"].to_s.casecmp("admin").zero?
+      scope = visible_scope(scope, actor, include_pending_legacy_routing: true) unless actor["user_type"].to_s.casecmp("admin").zero?
     end
     summaries = summary_scope(scope).order(id: :desc).to_a
     legacy_routing_ids = summaries.filter_map do |summary|
@@ -167,7 +181,7 @@ class TrainingEditApproval
   # that queue in SQL before projecting JSON instead of loading every pending
   # request and checking visibility in Ruby. Keep unassigned legacy rows in the
   # scope because rendering them can assign the current active Agronomist.
-  def self.pending_visible_scope(scope, actor)
+  def self.visible_scope(scope, actor, include_pending_legacy_routing: false)
     aliases = actor_usernames(actor)
     identity_value = identity(actor)
     normalized_approver_value = "TRANSLATE(approver.value, CHR(9) || CHR(10) || CHR(11) || CHR(12) || CHR(13), '     ')"
@@ -195,8 +209,7 @@ class TrainingEditApproval
       "FALSE"
     end
 
-    scope.where(
-      <<~SQL.squish,
+    visibility_sql = <<~SQL.squish
         module_records.data::jsonb ->> 'requester_identity' = :training_actor_identity
         OR module_records.data::jsonb -> 'approver_identities' ? :training_actor_identity
         OR (
@@ -205,8 +218,18 @@ class TrainingEditApproval
             'null'::jsonb, '""'::jsonb, '[]'::jsonb, '{}'::jsonb, 'false'::jsonb
           )
         ) AND (#{legacy_approver_match})
-        OR COALESCE(module_records.data::jsonb ->> 'approval_role', '') <> 'agronomist'
+    SQL
+    if include_pending_legacy_routing
+      visibility_sql += <<~SQL.squish
+        OR (
+          module_records.data::jsonb ->> 'status' = 'Pending'
+          AND COALESCE(module_records.data::jsonb ->> 'approval_role', '') <> 'agronomist'
+        )
       SQL
+    end
+
+    scope.where(
+      visibility_sql,
       training_actor_identity: identity_value,
       training_approver_aliases: aliases
     )

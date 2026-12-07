@@ -597,9 +597,22 @@ class VrpsController < ApplicationController
     labels = current_cluster_incharge_labels
     return Vrp.none if labels.blank?
 
-    Vrp.where.not(cluster_incharge: [nil, ""]).select do |vrp|
-      labels.any? { |label| cluster_label_matches?(label, vrp.cluster_incharge) }
-    end
+    last_words = labels.flat_map { |label| cluster_label_match_values(label) }
+      .filter_map { |label| label.split.last }.uniq
+    return Vrp.none if last_words.empty?
+
+    normalized_cluster_full = "LOWER(REGEXP_REPLACE(BTRIM(cluster_incharge), '[^a-z0-9]+', ' ', 'g'))"
+    normalized_cluster_base = <<~SQL.squish
+      LOWER(REGEXP_REPLACE(
+        REGEXP_REPLACE(BTRIM(cluster_incharge), '\\s*\\([^)]*\\)\\s*$', ''),
+        '[^a-z0-9]+', ' ', 'g'
+      ))
+    SQL
+    base_last_word = "REGEXP_REPLACE(BTRIM(#{normalized_cluster_base}), '^.* ', '')"
+    full_last_word = "REGEXP_REPLACE(BTRIM(#{normalized_cluster_full}), '^.* ', '')"
+    Vrp.where.not(cluster_incharge: [nil, ""])
+      .where("#{base_last_word} IN (?) OR #{full_last_word} IN (?)", last_words, last_words)
+      .select { |vrp| labels.any? { |label| cluster_label_matches?(label, vrp.cluster_incharge) } }
   end
 
   def current_cluster_incharge_labels
@@ -641,10 +654,7 @@ class VrpsController < ApplicationController
     username = current_app_user&.dig("username").to_s
     return [] if username.blank?
 
-    record = ModuleRecord
-      .where(module_slug: "new-user")
-      .order(created_at: :desc)
-      .detect { |row| row.data["user_name"].to_s == username }
+    record = legacy_user_record_for_username(username)
     return [] unless record
 
     full_name = [record.data["first_name"], record.data["last_name"]].compact_blank.join(" ").presence
@@ -663,7 +673,7 @@ class VrpsController < ApplicationController
   end
 
   def approval_related_vrps
-    Vrp.all.select do |vrp|
+    approval_candidate_vrps.select do |vrp|
       approval_visible_after_sent?(vrp) && current_user_in_approval_channel?(vrp)
     end
   end
@@ -857,10 +867,7 @@ class VrpsController < ApplicationController
     username = current_app_user&.dig("username").to_s
     return [] if username.blank?
 
-    record = ModuleRecord
-      .where(module_slug: "new-user")
-      .order(created_at: :desc)
-      .detect { |row| row.data["user_name"].to_s == username }
+    record = legacy_user_record_for_username(username)
     return [] unless record
 
     full_name = [record.data["first_name"], record.data["last_name"]].compact_blank.join(" ").presence
@@ -873,6 +880,17 @@ class VrpsController < ApplicationController
       role.present? && record.data["user_name"].present? ? "#{record.data["user_name"]} (#{role})" : nil,
       office.present? && full_name.present? ? "#{full_name} (#{office})" : nil
     ]
+  end
+
+  def legacy_user_record_for_username(username)
+    @legacy_user_record_by_username ||= {}
+    return @legacy_user_record_by_username[username] if @legacy_user_record_by_username.key?(username)
+
+    @legacy_user_record_by_username[username] = ModuleRecord
+      .where(module_slug: "new-user")
+      .where("data::jsonb ->> 'user_name' = ?", username)
+      .order(created_at: :desc)
+      .first
   end
 
   def approver_matches_current_user?(approver)
