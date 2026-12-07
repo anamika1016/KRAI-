@@ -1349,7 +1349,8 @@ class FarmerTargetApi
     return @main_activity_settings if defined?(@main_activity_settings)
     return @main_activity_settings = {} unless model_ready?(:ModuleRecord)
 
-    @main_activity_settings = ModuleRecord.where(module_slug: "add-activity-group").order(created_at: :desc)
+    @main_activity_settings = active_module_records_scope(ModuleRecord.where(module_slug: "add-activity-group"))
+      .order(created_at: :desc)
       .select { |record| active_module_record?(record) }
       .each_with_object({}) do |record, settings|
         name = normalize_text(record.data["main_activity_name"].presence || record.data["activity_group_name"])
@@ -1369,8 +1370,7 @@ class FarmerTargetApi
   def training_completion_records
     return @training_completion_records if defined?(@training_completion_records)
 
-    @training_completion_records = ModuleRecord
-      .where(module_slug: "training-form")
+    @training_completion_records = active_module_records_scope(ModuleRecord.where(module_slug: "training-form"))
       .order(created_at: :desc)
       .select { |record| active_module_record?(record) }
   end
@@ -1379,7 +1379,8 @@ class FarmerTargetApi
     return @sub_activity_settings if defined?(@sub_activity_settings)
     return @sub_activity_settings = {} unless model_ready?(:ModuleRecord)
 
-    @sub_activity_settings = ModuleRecord.where(module_slug: "add-vrp-activity").order(created_at: :desc)
+    @sub_activity_settings = active_module_records_scope(ModuleRecord.where(module_slug: "add-vrp-activity"))
+      .order(created_at: :desc)
       .select { |record| active_module_record?(record) }
       .each_with_object({}) do |record, settings|
         main_key = normalize_text(record.data["main_activity"].presence || record.data["activity_group"])
@@ -1407,6 +1408,19 @@ class FarmerTargetApi
     return true if status.blank?
 
     status.casecmp("Active").zero?
+  end
+
+  # Push the same active/deleted checks into SQL so API calculations do not
+  # instantiate every historical training/activity row just to discard it.
+  # Keep active_module_record? as the final Ruby check for exact parity.
+  def active_module_records_scope(scope)
+    whitespace = "CHR(9) || CHR(10) || CHR(11) || CHR(12) || CHR(13)"
+    normalize = ->(key) { "LOWER(BTRIM(TRANSLATE(COALESCE(data::jsonb ->> '#{key}', ''), #{whitespace}, '     ')))" }
+
+    %w[deleted is_deleted discarded].each do |key|
+      scope = scope.where.not("#{normalize.call(key)} IN (?)", %w[1 true yes deleted])
+    end
+    scope.where("#{normalize.call('status')} IN ('', 'active')")
   end
 
   def truthy_flag?(value)

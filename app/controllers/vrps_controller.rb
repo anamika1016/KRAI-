@@ -601,17 +601,15 @@ class VrpsController < ApplicationController
       .filter_map { |label| label.split.last }.uniq
     return Vrp.none if last_words.empty?
 
-    normalized_cluster_full = "LOWER(REGEXP_REPLACE(BTRIM(cluster_incharge), '[^a-z0-9]+', ' ', 'g'))"
     normalized_cluster_base = <<~SQL.squish
       LOWER(REGEXP_REPLACE(
         REGEXP_REPLACE(BTRIM(cluster_incharge), '\\s*\\([^)]*\\)\\s*$', ''),
         '[^a-z0-9]+', ' ', 'g'
       ))
     SQL
-    base_last_word = "REGEXP_REPLACE(BTRIM(#{normalized_cluster_base}), '^.* ', '')"
-    full_last_word = "REGEXP_REPLACE(BTRIM(#{normalized_cluster_full}), '^.* ', '')"
+    last_word_expression = "REGEXP_REPLACE(#{normalized_cluster_base}, '^.* ', '')"
     Vrp.where.not(cluster_incharge: [nil, ""])
-      .where("#{base_last_word} IN (?) OR #{full_last_word} IN (?)", last_words, last_words)
+      .where("#{last_word_expression} IN (?)", last_words)
       .select { |vrp| labels.any? { |label| cluster_label_matches?(label, vrp.cluster_incharge) } }
   end
 

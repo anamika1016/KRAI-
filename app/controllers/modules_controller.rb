@@ -793,6 +793,12 @@ class ModulesController < ApplicationController
       v_scope = v_scope.select { |v| normalize_dashboard_text(v.fcoc) == f }
       v_ids = v_scope.map(&:id).to_set
       t_scope = t_scope.select { |t| t.vrp_id.present? && v_ids.include?(t.vrp_id) }
+      selected_fco_values = training_fcoc_filter_values(@dashboard_fcoc_filter_value)
+      t_scope = t_scope.select do |target|
+        target_fco_values = training_fcoc_filter_values(target.fco_name, target.fco_id)
+        target_fco_values = training_fcoc_filter_values(target.vrp&.fcoc) if target_fco_values.blank?
+        (target_fco_values & selected_fco_values).any?
+      end
     else
       default_fco_values = dashboard_summary_fco_filter_values
       v_scope = v_scope.select { |v| (training_fcoc_filter_values(v.fcoc) & default_fco_values).any? }
@@ -11047,10 +11053,17 @@ class ModulesController < ApplicationController
     return unless record&.module_slug == "training-form"
 
     @training_edit_revisions_by_record ||= begin
-      scope = ModuleRecord.where(module_slug: TrainingEditApproval::SLUG)
-      if @records
-        return {} if @records.empty?
+      visible_record_ids = if @slug == "training-form-list"
+        Array(@records).filter_map(&:id).map(&:to_s)
+      else
+        []
       end
+      visible_record_ids << record.id.to_s
+      visible_record_ids.uniq!
+      return {} if visible_record_ids.empty?
+
+      scope = ModuleRecord.where(module_slug: TrainingEditApproval::SLUG)
+        .where("data::jsonb ->> 'record_id' IN (?)", visible_record_ids)
       TrainingEditApproval.summary_scope(scope, latest_per_record: true)
         .to_a.each_with_object({}) do |revision, index|
           index[revision.data["record_id"].to_s] ||= revision
@@ -13531,9 +13544,37 @@ class ModulesController < ApplicationController
       normalized_months = target_months.map { |month| normalize_dashboard_text(month) }.uniq
       records = records.where("LOWER(BTRIM(data::jsonb ->> 'month')) IN (?)", normalized_months)
     end
+    if target_farmer_ids.present?
+      # Training records can only contribute to these target totals when at
+      # least one assigned farmer overlaps. The JSONB GIN index narrows string
+      # IDs; retain scalar/numeric fallbacks for legacy payloads, then keep the
+      # existing Ruby intersection below as the final exact check.
+      records = records.where(<<~SQL, string_ids: target_farmer_ids, scalar_ids: target_farmer_ids, numeric_ids: target_farmer_ids)
+        (
+          (module_records.data::jsonb -> 'selected_farmer_ids') ?| ARRAY[:string_ids]::text[]
+          OR (
+            jsonb_typeof(module_records.data::jsonb -> 'selected_farmer_ids') IN ('string', 'number')
+            AND module_records.data::jsonb ->> 'selected_farmer_ids' = ANY(ARRAY[:scalar_ids]::text[])
+          )
+          OR EXISTS (
+            SELECT 1
+            FROM jsonb_array_elements(
+              CASE
+                WHEN jsonb_typeof(module_records.data::jsonb -> 'selected_farmer_ids') = 'array'
+                  THEN module_records.data::jsonb -> 'selected_farmer_ids'
+                ELSE '[]'::jsonb
+              END
+            ) AS selected_farmer(id)
+            WHERE jsonb_typeof(selected_farmer.id) = 'number'
+              AND selected_farmer.id::text = ANY(ARRAY[:numeric_ids]::text[])
+          )
+        )
+      SQL
+    end
     if @bill_list_batch_totals
       @bill_list_training_records_by_month ||= {}
-      records = @bill_list_training_records_by_month[target_months.sort] ||= records.to_a
+      cache_key = [target_months.sort, target_farmer_ids.sort]
+      records = @bill_list_training_records_by_month[cache_key] ||= records.to_a
     end
     records.each_with_object(Hash.new { |hash, key| hash[key] = [] }) do |record, index|
       next unless training_record_countable?(record)
