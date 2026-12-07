@@ -1464,8 +1464,9 @@ class ModulesController < ApplicationController
       return
     end
     if @mapped_farmer_details && request.format.xlsx?
-      send_xlsx(headers: @mapped_farmer_details.columns, rows: @mapped_farmer_details.rows,
-        filename: "#{@training_participation_status}-farmers-#{selected_month.presence || 'all-months'}.xlsx", sheet_name: "Farmer Details")
+      stream_module_download(
+        XlsxExporter.stream(headers: @mapped_farmer_details.columns, rows: @mapped_farmer_details.rows, sheet_name: "Farmer Details"),
+        filename: "#{@training_participation_status}-farmers-#{selected_month.presence || 'all-months'}.xlsx", type: XlsxExporter::MIME_TYPE)
       return
     end
 
@@ -1485,11 +1486,11 @@ class ModulesController < ApplicationController
         )
       end
       format.xlsx do
-        send_xlsx(
-          headers: training_participation_export_headers,
-          rows: training_participation_export_rows(@training_participation_rows),
+        stream_module_download(
+          XlsxExporter.stream(headers: training_participation_export_headers,
+            rows: each_training_participation_export_row(@training_participation_rows), sheet_name: "Training Participation"),
           filename: "farmer-training-#{selected_status}-#{Time.current.strftime("%Y%m%d%H%M")}.xlsx",
-          sheet_name: "Training Participation"
+          type: XlsxExporter::MIME_TYPE
         )
       end
       format.zip do
@@ -8719,9 +8720,15 @@ class ModulesController < ApplicationController
   # Date keep reporting the farmer's totals. The View List table on the page is
   # unchanged -- only this download expands.
   def training_participation_export_rows(rows)
-    Array(rows).flat_map do |row|
-      training_participation_export_dates(row).map do |training_date|
-        training_participation_export_row(row, training_date)
+    each_training_participation_export_row(rows).to_a
+  end
+
+  def each_training_participation_export_row(rows)
+    return enum_for(__method__, rows) unless block_given?
+
+    Array(rows).each do |row|
+      training_participation_export_dates(row).each do |training_date|
+        yield training_participation_export_row(row, training_date)
       end
     end
   end
@@ -8772,10 +8779,18 @@ class ModulesController < ApplicationController
   end
 
   def send_training_participation_attachments_zip(rows, filename:)
-    paths = Enumerator.new do |output|
-      training_participation_attachment_paths(rows).each { |file| output << file[:path] }
-    end
-    stream_module_download(StreamingAttachmentZip.new(paths), filename: filename, type: "application/zip")
+    archive = TrainingParticipationArchive.fetch(training_participation_attachment_paths(rows))
+    # A stable, completed file supports Chrome's Range retries after a dropped
+    # connection. A freshly generated stream cannot resume the previous bytes.
+    download_name = "#{File.basename(filename, '.zip')}-#{File.basename(archive, '.zip').first(12)}.zip"
+    rack_status, rack_headers, body = TrainingParticipationArchive.response(archive, request.env)
+    self.status = rack_status
+    rack_headers.each { |name, value| response.headers[name] = value }
+    response.headers["Content-Type"] = "application/zip"
+    response.headers["Content-Disposition"] = ActionDispatch::Http::ContentDisposition.format(disposition: "attachment", filename: download_name)
+    response.headers["Accept-Ranges"] = "bytes"
+    response.headers["Cache-Control"] = "private, no-store"
+    self.response_body = body
   end
 
   def training_participation_attachments_zip(rows)
