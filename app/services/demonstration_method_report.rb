@@ -5,7 +5,7 @@ class DemonstrationMethodReport
   # View List (per-JJ drill-down) columns. Each training method has a record Count
   # and a distinct Farmer count; "Target Farmer Count" is village-deduped per JJ.
   HEADERS = [
-    "fco_id", "fco_name", "Cluster Coordinator", "vrp_id", "VRP Name",
+    "fco_id", "fco_name", "ICS Name", "TO Name", "Cluster Coordinator", "vrp_id", "VRP Name",
     "OPG Target / Done", "General Training/Meeting", "Input Demo INM",
     "Input Demo PM", "FFS", "CC TARGET STATUS", "Status"
   ].freeze
@@ -15,7 +15,7 @@ class DemonstrationMethodReport
   # Excel export: each metric split into separate Target and Achievement columns
   # (instead of the combined "target / done" cell shown in the on-screen list).
   EXPORT_HEADERS = [
-    "fco_id", "fco_name", "Cluster Coordinator", "vrp_id", "VRP Name",
+    "fco_id", "fco_name", "ICS Name", "TO Name", "Cluster Coordinator", "vrp_id", "VRP Name",
     "OPG Target", "OPG Achievement",
     "General Training/Meeting Target", "General Training/Meeting Achievement",
     "Input Demo INM Target", "Input Demo INM Achievement",
@@ -31,7 +31,7 @@ class DemonstrationMethodReport
   # targets are assigned per month, not per day, so it repeats on every date
   # row for that JJ).
   EXPORT_DATE_WISE_HEADERS = [
-    "fco_id", "fco_name", "Cluster Coordinator", "vrp_id", "VRP Name", "Date",
+    "fco_id", "fco_name", "ICS Name", "TO Name", "Cluster Coordinator", "vrp_id", "VRP Name", "Date",
     "OPG Target", "OPG Achievement (This Date)",
     "General Training/Meeting Target", "General Training/Meeting Achievement (This Date)",
     "Input Demo INM Target", "Input Demo INM Achievement (This Date)",
@@ -160,9 +160,18 @@ class DemonstrationMethodReport
         )
         SELECT
           vt.fco_id, vt.fco_name,
+          (
+            SELECT STRING_AGG(DISTINCT NULLIF(TRIM(ics.ics_name), ''), ', '
+              ORDER BY NULLIF(TRIM(ics.ics_name), ''))
+            FROM scoped_targets ics
+            WHERE ics.fco_id IS NOT DISTINCT FROM vt.fco_id
+              AND ics.fco_name IS NOT DISTINCT FROM vt.fco_name
+              AND ics.vrp_id IS NOT DISTINCT FROM vt.vrp_id
+          ) AS "ICS Name",
           COALESCE(v.cluster_incharge, '') AS "Cluster Coordinator",
           vt.vrp_id,
           COALESCE(v.name, '') AS "VRP Name",
+          COALESCE(v.to_name, '') AS "TO Name",
           vt.general_training_target AS gen_target,
           COALESCE(ed.general_training_done, 0) AS gen_done,
           vt.input_demo_inm_target AS inm_target,
@@ -209,6 +218,8 @@ class DemonstrationMethodReport
         {
           "fco_id"                  => r["fco_id"],
           "fco_name"                => r["fco_name"],
+          "ICS Name"                => r["ICS Name"],
+          "TO Name"                 => r["TO Name"],
           "Cluster Coordinator"     => r["Cluster Coordinator"],
           "vrp_id"                  => r["vrp_id"],
           "VRP Name"                => r["VRP Name"],
@@ -301,9 +312,18 @@ class DemonstrationMethodReport
         )
         SELECT
           vt.fco_id, vt.fco_name,
+          (
+            SELECT STRING_AGG(DISTINCT NULLIF(TRIM(ics.ics_name), ''), ', '
+              ORDER BY NULLIF(TRIM(ics.ics_name), ''))
+            FROM scoped_targets ics
+            WHERE ics.fco_id IS NOT DISTINCT FROM vt.fco_id
+              AND ics.fco_name IS NOT DISTINCT FROM vt.fco_name
+              AND ics.vrp_id IS NOT DISTINCT FROM vt.vrp_id
+          ) AS "ICS Name",
           COALESCE(v.cluster_incharge, '') AS "Cluster Coordinator",
           vt.vrp_id,
           COALESCE(v.name, '') AS "VRP Name",
+          COALESCE(v.to_name, '') AS "TO Name",
           ed.training_date_raw,
           vt.general_training_target AS gen_target,
           ed.general_training_done AS gen_done,
@@ -336,6 +356,8 @@ class DemonstrationMethodReport
         {
           "fco_id"              => r["fco_id"],
           "fco_name"            => r["fco_name"],
+          "ICS Name"            => r["ICS Name"],
+          "TO Name"             => r["TO Name"],
           "Cluster Coordinator" => r["Cluster Coordinator"],
           "vrp_id"              => r["vrp_id"],
           "VRP Name"            => r["VRP Name"],
@@ -433,7 +455,7 @@ class DemonstrationMethodReport
       Digest::SHA256.hexdigest(@visible_vrp_ids.sort.join(","))
     end
     DashboardQueryCache.fetch(
-      ["demonstration-method", kind, @month, target_signature, visible_signature],
+      ["demonstration-method-v3", kind, @month, target_signature, visible_signature],
       versions: [
         DashboardQueryCache.table_version(TargetMapping),
         DashboardQueryCache.table_version(ModuleRecord, module_slug: "training-form"),

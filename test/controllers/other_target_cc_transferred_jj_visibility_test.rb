@@ -46,6 +46,32 @@ class OtherTargetCcTransferredJjVisibilityTest < ActiveSupport::TestCase
     controller.send(:dashboard_other_activity_totals)
   end
 
+  test "Other report keeps the full dashboard filter scope and exports ICS and TO names" do
+    vrp = create_vrp(cluster_incharge: "Scoped CC")
+    vrp.update_column(:to_name, "TO Sausar")
+    attributes = { vrp: vrp, fco_id: "1004", fco_name: "Sausar", ics_id: "selected-ics",
+      ics_name: "Selected ICS", village_id: "v1", month_name: "November",
+      main_activity_name: "framer whatsup", activity_name: "farmenr whatsup data", target_quantity: 5 }
+    selected = TargetMapping.new(attributes)
+    selected.save!(validate: false)
+    excluded = TargetMapping.new(attributes.merge(ics_id: "excluded-ics", ics_name: "Excluded ICS"))
+    excluded.save!(validate: false)
+    controller = ModulesController.new
+    controller.request = ActionDispatch::TestRequest.create
+    controller.params = ActionController::Parameters.new(month: "all", ics: "Selected ICS")
+    controller.instance_variable_set(:@filtered_targets, [selected])
+    controller.instance_variable_set(:@dashboard_month_filter_value, nil)
+    controller.define_singleton_method(:dashboard_user_sub_office_to_value) { nil }
+    controller.define_singleton_method(:dashboard_target_mappings) { [selected, excluded] }
+
+    rows = controller.send(:dashboard_other_mapping_progress_rows)
+    assert_equal [selected.id.to_s], rows.map { |row| row["target_mapping_id"] }
+    assert_equal "Selected ICS", rows.first["ics_name"]
+    assert_equal "TO Sausar", rows.first["to_name"]
+    controller.instance_variable_set(:@filtered_targets, [])
+    assert_empty controller.send(:dashboard_other_mapping_progress_rows)
+  end
+
   test "a JJ reaching a CC only through a transfer still counts in the Other box" do
     cc_name = "Transfer Receiver #{SecureRandom.hex(3)}"
     # Not a direct cluster_incharge match -- the transfer is the only reason

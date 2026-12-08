@@ -1,6 +1,8 @@
 class CcDashboardReport
-  HEADERS = ["JJ Name", "CC Target", "CC Achievement", "Total OPG JJ Target", "Total OPG JJ Achievement",
+  HEADERS = ["JJ Name", "ICS Name", "TO Name", "CC Target", "CC Achievement", "Total OPG JJ Target", "Total OPG JJ Achievement",
     "OPG Training", "General Training/Meeting", "Input Demo INM", "Input Demo PM", "FFS Exposure"].freeze
+
+  EXPORT_HEADERS = HEADERS
 
   def initialize(targets:, vrps:, month:, demonstration_report: nil)
     @targets = targets
@@ -31,6 +33,8 @@ class CcDashboardReport
           .sum { |_key, targets| targets.map { |target| target.opg_training_target.to_i }.max.to_i }
         {
           "JJ Name" => jj.name, "Total OPG" => opg,
+          "ICS Name" => targets_by_jj.fetch(jj.id, []).map { |target| target.ics_name.to_s.strip }.reject(&:empty?).uniq.sort.join(", "),
+          "TO Name" => jj.to_name,
           "CC Target" => total.call("CC Target"),
           "Total OPG JJ Target" => opg,
           "Total OPG JJ Achievement" => achieved.call("OPG Achievement"),

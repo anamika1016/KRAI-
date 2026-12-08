@@ -15,6 +15,28 @@ class DemonstrationMethodReportTest < ActiveSupport::TestCase
     entry(@second, "FFS", "July")
   end
 
+  test "export ICS names follow the supplied mappings and month without duplicating JJ rows" do
+    @vrp.update_column(:to_name, "TO Sausar")
+    @targets[0].update!(ics_name: "Beta ICS")
+    @targets[1].update!(ics_name: "Alpha ICS")
+    TargetMapping.where(vrp: @vrp, month_name: "July").update_all(ics_name: "Outside month")
+
+    report = DemonstrationMethodReport.new(targets: TargetMapping.where(vrp: @vrp), month: "August")
+    assert_equal 1, report.rows.size
+    assert_equal "Alpha ICS, Beta ICS", report.rows.first["ICS Name"]
+    assert_equal "TO Sausar", report.rows.first["TO Name"]
+    assert_includes DemonstrationMethodReport::HEADERS, "ICS Name"
+    assert_includes DemonstrationMethodReport::HEADERS, "TO Name"
+    assert_includes DemonstrationMethodReport::EXPORT_HEADERS, "TO Name"
+    assert_includes DemonstrationMethodReport::EXPORT_DATE_WISE_HEADERS, "TO Name"
+    assert report.date_wise_rows.all? { |row| row["ICS Name"] == "Alpha ICS, Beta ICS" }
+
+    filtered = DemonstrationMethodReport.new(targets: [@targets.first], month: "August")
+    assert_equal "Beta ICS", filtered.rows.first["ICS Name"]
+    assert_includes DemonstrationMethodReport::EXPORT_HEADERS, "ICS Name"
+    assert_includes DemonstrationMethodReport::EXPORT_DATE_WISE_HEADERS, "ICS Name"
+  end
+
   test "de-duplicates targets per village and splits method entries into record and farmer counts" do
     report = DemonstrationMethodReport.new(targets: @targets)
     assert_equal 2, report.rows.size

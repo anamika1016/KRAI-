@@ -50,6 +50,7 @@ class ModulesController < ApplicationController
   # payload for anything that needs it.
   OTHER_INDICATOR_LIST_HEADERS = {
     "Jeevika Jankar" => "jeevika_jankar_name", "FCO Name" => "fco_name",
+    "ICS Name" => "ics_name", "TO Name" => "to_name",
     "Month" => "month", "Main Major Work Indicator" => "main_activity",
     "Sub Major Work Indicator" => "sub_activity", "Target" => "target",
     "Achievement" => "achievement"
@@ -943,8 +944,8 @@ class ModulesController < ApplicationController
           format.html { render :cc_dashboard_list }
           format.json { render json: { success: true, records: @cc_dashboard_report.rows } }
           format.xlsx do
-            send_xlsx(headers: CcDashboardReport::HEADERS,
-              rows: @cc_dashboard_report.rows.map { |row| CcDashboardReport::HEADERS.map { |header| row[header] } },
+            send_xlsx(headers: CcDashboardReport::EXPORT_HEADERS,
+              rows: @cc_dashboard_report.rows.map { |row| CcDashboardReport::EXPORT_HEADERS.map { |header| row[header] } },
               filename: "cc-target-achievement.xlsx", sheet_name: "CC Performance")
           end
         end
@@ -2550,7 +2551,9 @@ class ModulesController < ApplicationController
     # has no ICS mapping. The cards and View List share this scope.
     return [] if to_value.present? && to_ics_ids.empty?
 
-    targets = dashboard_target_mappings.select do |target|
+    # Reuse the dashboard scope so View List and Excel retain every top filter.
+    source_targets = defined?(@filtered_targets) ? @filtered_targets : dashboard_target_mappings
+    targets = source_targets.select do |target|
       setting = jeevika_jankar_activity_setting_for(target, settings, sub_settings)
       next false unless normalize_dashboard_text(setting&.dig(:main_activity_type)) == "other"
       next false if month.present? && normalize_dashboard_text(target.month_name) != month
@@ -2567,6 +2570,7 @@ class ModulesController < ApplicationController
       {
         "main_activity" => target.main_activity_name, "sub_activity" => target.activity_name,
         "fco_name" => target.fco_name, "month" => target.month_name,
+        "ics_name" => target.ics_name, "to_name" => target.vrp&.to_name,
         "jeevika_jankar_name" => target.vrp&.name,
         "target_mapping_id" => target.id.to_s,
         "target" => quantity, "achievement" => [completed, quantity].min

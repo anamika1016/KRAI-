@@ -18,7 +18,7 @@ class CcDashboardReportUnitTest < Minitest::Test
 
   def test_totals_use_only_visible_jjs_and_deduplicate_opg_by_month_and_village
     targets = [[1, "August", "v1", 4], [1, "August", "v1", 4], [1, "September", "v1", 3]].map do |id, month, village, opg|
-      OpenStruct.new(vrp_id: id, month_name: month, village_id: village, opg_training_target: opg)
+      OpenStruct.new(vrp_id: id, month_name: month, village_id: village, opg_training_target: opg, ics_name: month == "August" ? "Beta ICS" : "Alpha ICS")
     end
     details = OpenStruct.new(achievements_by_jj: { "1" => { "General Training/Meeting Achievement" => 3 } }, summary: [{ "OPG Target" => 7 }], rows: [
       { "vrp_id" => 1, "CC Target" => 5, "CC Achievement" => 2, "OPG Target" => 4, "OPG Achievement" => 3,
@@ -32,15 +32,20 @@ class CcDashboardReportUnitTest < Minitest::Test
       details
     end
     with_stubbed_new(DemonstrationMethodReport, factory) do
-      report = CcDashboardReport.new(targets: targets, vrps: [OpenStruct.new(id: 1, name: "Own JJ"), OpenStruct.new(id: 2, name: "Empty JJ")], month: nil)
+      report = CcDashboardReport.new(targets: targets, vrps: [OpenStruct.new(id: 1, name: "Own JJ", to_name: "TO Sausar"), OpenStruct.new(id: 2, name: "Empty JJ")], month: nil)
       assert_equal 10, report.target
       assert_equal 4, report.achievement
       assert_equal 7, report.jj_target
       assert_equal 3, report.jj_achievement
-      assert_equal ["CC Target", "CC Achievement", "Total OPG JJ Target", "Total OPG JJ Achievement"], CcDashboardReport::HEADERS[1, 4]
+      assert_equal ["CC Target", "CC Achievement", "Total OPG JJ Target", "Total OPG JJ Achievement"], CcDashboardReport::HEADERS[3, 4]
       refute_includes CcDashboardReport::HEADERS, "Total OPG"
       assert_equal ["august", "september", nil], calls
       assert_equal ["Own JJ", "Empty JJ"], report.rows.map { |row| row["JJ Name"] }
+      assert_equal "Alpha ICS, Beta ICS", report.rows.first["ICS Name"]
+      assert_equal "TO Sausar", report.rows.first["TO Name"]
+      assert_equal "", report.rows.last["ICS Name"]
+      assert_includes CcDashboardReport::EXPORT_HEADERS, "ICS Name"
+      assert_includes CcDashboardReport::EXPORT_HEADERS, "TO Name"
       assert_equal 7, report.rows.first["Total OPG"]
       assert_equal 7, report.rows.first["Total OPG JJ Target"]
       assert_equal "7 / 3", report.rows.first["OPG Training"]
