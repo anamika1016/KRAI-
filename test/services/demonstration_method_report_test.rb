@@ -17,13 +17,19 @@ class DemonstrationMethodReportTest < ActiveSupport::TestCase
 
   test "export ICS names follow the supplied mappings and month without duplicating JJ rows" do
     @vrp.update_column(:to_name, "TO Sausar")
-    @targets[0].update!(ics_name: "Beta ICS")
-    @targets[1].update!(ics_name: "Alpha ICS")
-    TargetMapping.where(vrp: @vrp, month_name: "July").update_all(ics_name: "Outside month")
+    @targets[0].update!(ics_name: "Beta ICS", village_name: "Beta Village")
+    @targets[1].update!(ics_name: "Alpha ICS", village_name: "Alpha Village")
+    TargetMapping.where(vrp: @vrp, month_name: "July").update_all(ics_name: "Outside month", village_name: "Outside Village")
 
     report = DemonstrationMethodReport.new(targets: TargetMapping.where(vrp: @vrp), month: "August")
     assert_equal 1, report.rows.size
     assert_equal "Alpha ICS, Beta ICS", report.rows.first["ICS Name"]
+    assert_equal "Alpha Village, Beta Village", report.rows.first["Village Name"]
+    refute_empty report.date_wise_rows
+    assert report.date_wise_rows.all? { |row| row["Village Name"] == "Alpha Village, Beta Village" }
+    [DemonstrationMethodReport::HEADERS, DemonstrationMethodReport::EXPORT_HEADERS, DemonstrationMethodReport::EXPORT_DATE_WISE_HEADERS].each do |headers|
+      assert_equal "Village Name", headers[headers.index("ICS Name") + 1]
+    end
     assert_equal "TO Sausar", report.rows.first["TO Name"]
     assert_includes DemonstrationMethodReport::HEADERS, "ICS Name"
     assert_includes DemonstrationMethodReport::HEADERS, "TO Name"
@@ -33,6 +39,7 @@ class DemonstrationMethodReportTest < ActiveSupport::TestCase
 
     filtered = DemonstrationMethodReport.new(targets: [@targets.first], month: "August")
     assert_equal "Beta ICS", filtered.rows.first["ICS Name"]
+    assert_equal "Beta Village", filtered.rows.first["Village Name"]
     assert_includes DemonstrationMethodReport::EXPORT_HEADERS, "ICS Name"
     assert_includes DemonstrationMethodReport::EXPORT_DATE_WISE_HEADERS, "ICS Name"
   end

@@ -50,7 +50,7 @@ class OtherTargetCcTransferredJjVisibilityTest < ActiveSupport::TestCase
     vrp = create_vrp(cluster_incharge: "Scoped CC")
     vrp.update_column(:to_name, "TO Sausar")
     attributes = { vrp: vrp, fco_id: "1004", fco_name: "Sausar", ics_id: "selected-ics",
-      ics_name: "Selected ICS", village_id: "v1", month_name: "November",
+      ics_name: "Selected ICS", village_id: "v1", village_name: "Selected Village", month_name: "November",
       main_activity_name: "framer whatsup", activity_name: "farmenr whatsup data", target_quantity: 5 }
     selected = TargetMapping.new(attributes)
     selected.save!(validate: false)
@@ -67,6 +67,9 @@ class OtherTargetCcTransferredJjVisibilityTest < ActiveSupport::TestCase
     rows = controller.send(:dashboard_other_mapping_progress_rows)
     assert_equal [selected.id.to_s], rows.map { |row| row["target_mapping_id"] }
     assert_equal "Selected ICS", rows.first["ics_name"]
+    assert_equal "Selected Village", rows.first["village_name"]
+    headers = ModulesController::OTHER_INDICATOR_LIST_HEADERS.keys
+    assert_equal "Village Name", headers[headers.index("ICS Name") + 1]
     assert_equal "TO Sausar", rows.first["to_name"]
     controller.instance_variable_set(:@filtered_targets, [])
     assert_empty controller.send(:dashboard_other_mapping_progress_rows)

@@ -50,7 +50,7 @@ class ModulesController < ApplicationController
   # payload for anything that needs it.
   OTHER_INDICATOR_LIST_HEADERS = {
     "Jeevika Jankar" => "jeevika_jankar_name", "FCO Name" => "fco_name",
-    "ICS Name" => "ics_name", "TO Name" => "to_name",
+    "ICS Name" => "ics_name", "Village Name" => "village_name", "TO Name" => "to_name",
     "Month" => "month", "Main Major Work Indicator" => "main_activity",
     "Sub Major Work Indicator" => "sub_activity", "Target" => "target",
     "Achievement" => "achievement"
@@ -2570,7 +2570,7 @@ class ModulesController < ApplicationController
       {
         "main_activity" => target.main_activity_name, "sub_activity" => target.activity_name,
         "fco_name" => target.fco_name, "month" => target.month_name,
-        "ics_name" => target.ics_name, "to_name" => target.vrp&.to_name,
+        "ics_name" => target.ics_name, "village_name" => target.village_name, "to_name" => target.vrp&.to_name,
         "jeevika_jankar_name" => target.vrp&.name,
         "target_mapping_id" => target.id.to_s,
         "target" => quantity, "achievement" => [completed, quantity].min
