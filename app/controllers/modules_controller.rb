@@ -849,21 +849,19 @@ class ModulesController < ApplicationController
       t_scope = t_scope.select { |t| t.vrp_id.present? && v_ids.include?(t.vrp_id) }
     end
 
-    # 4. ICS Filter
-    @filter_ics_options = t_scope.map { |t| t.ics_name.presence || t.ics_id }.uniq.compact_blank.sort
-    # A target row's own VRP can carry a TO that does not match its ICS TO
-    # MAPPING assignment (a VRP covers more than one ICS, or the VRP's to_name
-    # is stale), which let an ICS belonging to a different TO leak into this
-    # dropdown. Narrow to the TO's actual mapped ICS when one is configured;
-    # same Condition 1/2 rule as everywhere else -- no mapping yet for this TO
-    # leaves the FCO-wide list above untouched.
-    if @dashboard_to_filter_value.present?
-      to_ics_ids = dashboard_to_mapped_ics_ids(@dashboard_fcoc_filter_value, @dashboard_to_filter_value)
-      if to_ics_ids.present?
-        to_ics_id_set = to_ics_ids.to_set
-        @filter_ics_options = t_scope.select { |t| to_ics_id_set.include?(t.ics_id.to_s.strip.downcase) }
-          .map { |t| t.ics_name.presence || t.ics_id }.uniq.compact_blank.sort
-      end
+    # 4. ICS Filter. Sourced from the farmer master (same scope as Total ICS
+    # Count), not from Target Mappings -- an ICS can have farmers uploaded
+    # with no activity mapped yet, or the reverse, and the two disagreed on
+    # how many ICS existed under the same FCO + TO.
+    @filter_ics_options = if model_ready?(:Afl)
+      dashboard_afl_fco_to_scope(@dashboard_fcoc_filter_value, @dashboard_to_filter_value)
+        .where.not(ics_id: [nil, ""])
+        .distinct
+        .pluck(:ics_name, :ics_id)
+        .map { |name, id| name.presence || id }
+        .uniq.compact_blank.sort
+    else
+      t_scope.map { |t| t.ics_name.presence || t.ics_id }.uniq.compact_blank.sort
     end
     selected_ics_filter = dashboard_filter_param(:ics)
     if selected_ics_filter.present?
@@ -2548,34 +2546,80 @@ class ModulesController < ApplicationController
     to_value = @dashboard_to_filter_value.presence || dashboard_filter_param(:to_name, :to) || dashboard_user_sub_office_to_value
     to_ics_ids = Array(dashboard_to_mapped_ics_ids(fco, to_value)) if to_value.present?
     # A selected TO must never inherit the whole FCO's Other targets when it
-    # has no ICS mapping. The cards and View List share this scope.
-    return [] if to_value.present? && to_ics_ids.empty?
+    # has no ICS mapping. The cards and View List share this scope. A
+    # standalone Other Target entry (below) follows the dashboard's usual
+    # Condition 1/2 TO rule instead -- it has no ICS of its own to narrow by,
+    # so an unmapped TO falls back to the full FCO there, same as every other
+    # card -- so it is not skipped by this early return.
+    rows = if to_value.present? && to_ics_ids.empty?
+      []
+    else
+      # Reuse the dashboard scope so View List and Excel retain every top filter.
+      source_targets = defined?(@filtered_targets) ? @filtered_targets : dashboard_target_mappings
+      targets = source_targets.select do |target|
+        setting = jeevika_jankar_activity_setting_for(target, settings, sub_settings)
+        next false unless normalize_dashboard_text(setting&.dig(:main_activity_type)) == "other"
+        next false if month.present? && normalize_dashboard_text(target.month_name) != month
+        next false if fco.present? && dashboard_bare_fco_name(target.fco_name) != dashboard_bare_fco_name(fco)
+        next false if to_value.present? && !to_ics_ids.include?(normalize_dashboard_text(target.ics_id))
 
-    # Reuse the dashboard scope so View List and Excel retain every top filter.
-    source_targets = defined?(@filtered_targets) ? @filtered_targets : dashboard_target_mappings
-    targets = source_targets.select do |target|
-      setting = jeevika_jankar_activity_setting_for(target, settings, sub_settings)
-      next false unless normalize_dashboard_text(setting&.dig(:main_activity_type)) == "other"
-      next false if month.present? && normalize_dashboard_text(target.month_name) != month
-      next false if fco.present? && dashboard_bare_fco_name(target.fco_name) != dashboard_bare_fco_name(fco)
-      next false if to_value.present? && !to_ics_ids.include?(normalize_dashboard_text(target.ics_id))
+        true
+      end
+      achievement_index = approved_other_target_achievement_index(candidate_targets: targets)
+      targets.map do |target|
+        quantity = target.target_quantity.to_f
+        completed = vrp_target_completed_quantity(target, [], activity_settings: settings,
+          sub_activity_settings: sub_settings, other_target_achievement_index: achievement_index).to_f
+        {
+          "main_activity" => target.main_activity_name, "sub_activity" => target.activity_name,
+          "fco_name" => target.fco_name, "month" => target.month_name,
+          "ics_name" => target.ics_name, "village_name" => target.village_name, "to_name" => target.vrp&.to_name,
+          "jeevika_jankar_name" => target.vrp&.name,
+          "target_mapping_id" => target.id.to_s,
+          "target" => quantity, "achievement" => [completed, quantity].min
+        }
+      end
+    end
 
-      true
+    rows + dashboard_standalone_other_target_rows
+  end
+
+  # An Other Target entry saved without ever being raised against a target in
+  # Target Mapping Master -- or whose linked target_mapping has since been
+  # deleted -- never gets picked up above: approved_other_target_achievement_
+  # index only ever attaches an entry's achievement to a real target_mapping
+  # id, so an entry with no such id (or a stale one) silently contributed
+  # nothing here, even though it still shows on the Other Target List with
+  # its own saved Target and Achievement. Each one now contributes its own
+  # row directly instead of needing to borrow a target_mapping's.
+  def dashboard_standalone_other_target_rows
+    known_target_mapping_ids = TargetMapping.pluck(:id).map(&:to_s).to_set
+    dashboard_other_target_entry_rows.filter_map do |row|
+      target_mapping_id = row["target_mapping_id"].to_s.strip
+      next if target_mapping_id.present? && known_target_mapping_ids.include?(target_mapping_id)
+      next unless approved_other_target_row?(row)
+
+      quantity = row["target"].to_f
+      # Passed through as-is (ics_name/village_name/to_name simply read nil
+      # for these, same as any other missing hash key) -- there is no
+      # target_mapping to borrow them from.
+      row.merge("target" => quantity, "achievement" => [row["achievement"].to_f, quantity].min)
     end
-    achievement_index = approved_other_target_achievement_index(candidate_targets: targets)
-    targets.map do |target|
-      quantity = target.target_quantity.to_f
-      completed = vrp_target_completed_quantity(target, [], activity_settings: settings,
-        sub_activity_settings: sub_settings, other_target_achievement_index: achievement_index).to_f
-      {
-        "main_activity" => target.main_activity_name, "sub_activity" => target.activity_name,
-        "fco_name" => target.fco_name, "month" => target.month_name,
-        "ics_name" => target.ics_name, "village_name" => target.village_name, "to_name" => target.vrp&.to_name,
-        "jeevika_jankar_name" => target.vrp&.name,
-        "target_mapping_id" => target.id.to_s,
-        "target" => quantity, "achievement" => [completed, quantity].min
-      }
-    end
+  end
+
+  # Mirrors approved_other_target_record?, adapted for the raw SQL row shape
+  # dashboard_other_target_entry_rows returns (no ModuleRecord instance here).
+  def approved_other_target_row?(row)
+    status = row["status"].to_s.strip
+    return true if status.blank? || status == "-"
+
+    normalized_status = normalize_dashboard_text(status)
+    return false if normalized_status.include?("reject") ||
+      normalized_status.include?("return") ||
+      normalized_status.include?("pending") ||
+      normalized_status == "inactive"
+
+    normalized_status == "active" || normalized_status.include?("approved")
   end
 
   def dashboard_bare_fco_name(value)
@@ -2593,7 +2637,14 @@ class ModulesController < ApplicationController
   def dashboard_other_target_entry_rows
     return [] unless model_ready?(:ModuleRecord)
 
-    conditions = ["module_slug = 'other-target'"]
+    # Same flags approved_other_target_record? checks on the ModuleRecord
+    # object; done here in SQL since this query never instantiates one.
+    conditions = [
+      "module_slug = 'other-target'",
+      "NOT (LOWER(BTRIM(COALESCE(data::jsonb->>'deleted', ''))) IN ('1', 'true', 'yes', 'deleted')" \
+        " OR LOWER(BTRIM(COALESCE(data::jsonb->>'is_deleted', ''))) IN ('1', 'true', 'yes', 'deleted')" \
+        " OR LOWER(BTRIM(COALESCE(data::jsonb->>'discarded', ''))) IN ('1', 'true', 'yes', 'deleted'))"
+    ]
     binds = {}
 
     month = normalize_dashboard_text(@dashboard_month_filter_value)
@@ -5033,42 +5084,28 @@ class ModulesController < ApplicationController
   # but a different fco_id, which would inflate the count. Admin/Agronomist/CC scoping
   # (dashboard_visible_farmer_scope) is unchanged from the original -- only the TO
   # block at the end is new.
-  def dashboard_total_afl_farmer_scope
+  # The FCO + TO portion of the Total Farmer/ICS/Villages Count scope, with
+  # no ICS self-filter and no month cutoff -- shared with the dashboard's ICS
+  # Name dropdown (built from Target Mappings before this existed) so both
+  # agree on which ICS exist under the current FCO + TO: an ICS can have
+  # farmers uploaded with no activity mapped yet, or the reverse, and the two
+  # lists silently disagreed on count.
+  def dashboard_afl_fco_to_scope(fcoc_value, to_value)
     scope = dashboard_visible_farmer_scope.where.not(id: nil)
-    fcoc_value = @dashboard_fcoc_filter_value.presence || dashboard_filter_param(:fcoc, :fco)
     fco_values = dashboard_summary_fco_filter_values(fcoc_value)
 
     # Extract only the numeric-style fco_id values (e.g., '1004', '1006')
     fco_id_values = fco_values.select { |v| v.match?(/\A\d+\z/) }
 
-    if fco_id_values.any?
-      scope = scope.where("LOWER(BTRIM(COALESCE(fco_id, ''))) IN (:fco_id_values)", fco_id_values: fco_id_values)
+    scope = if fco_id_values.any?
+      scope.where("LOWER(BTRIM(COALESCE(fco_id, ''))) IN (:fco_id_values)", fco_id_values: fco_id_values)
     else
       # Fallback to standard name+id scope if no numeric IDs found
-      scope = scope.where(
+      scope.where(
         "LOWER(BTRIM(COALESCE(fco, ''))) IN (:fco_values) OR LOWER(BTRIM(COALESCE(fco_id, ''))) IN (:fco_values)",
         fco_values: fco_values
       )
     end
-
-    ics_value = dashboard_filter_param(:ics, :ics_name)
-    if ics_value.present?
-      normalized_ics = normalize_dashboard_text(ics_value)
-      scope = scope.where(
-        "LOWER(BTRIM(COALESCE(ics_name, ''))) = :ics OR LOWER(BTRIM(COALESCE(ics_id, ''))) = :ics",
-        ics: normalized_ics
-      )
-    end
-
-    # SUPERSEDED strict version, kept for revert -- uncomment and delete the
-    # fallback version below to go back to "no mapping yet -> 0", never the
-    # full FCO.
-    #
-    # to_value = @dashboard_to_filter_value.presence || dashboard_filter_param(:to_name, :to)
-    # if to_value.present?
-    #   mapped_ics_ids = Array(dashboard_to_mapped_ics_ids(fcoc_value, to_value))
-    #   scope = scope.where("LOWER(BTRIM(COALESCE(ics_id, ''))) IN (:to_ics_ids)", to_ics_ids: mapped_ics_ids)
-    # end
 
     # TO filter (dashboard.html.erb's "TO" dropdown). afls has no TO column of
     # its own -- the only place an ICS is explicitly assigned to a TO is the
@@ -5081,7 +5118,7 @@ class ModulesController < ApplicationController
     # silently showing every other TO's farmers under this FCO as if they
     # were this TO's own). An agronomist who hasn't picked a TO gets their
     # own inferred one, same as an explicit pick would.
-    to_value = @dashboard_to_filter_value.presence || dashboard_filter_param(:to_name, :to) || dashboard_user_sub_office_to_value
+    to_value = to_value.presence || dashboard_user_sub_office_to_value
     if to_value.present?
       mapped_ics_ids = dashboard_to_mapped_ics_ids(fcoc_value, to_value)
       if mapped_ics_ids.present?
@@ -5089,6 +5126,24 @@ class ModulesController < ApplicationController
       else
         @dashboard_to_fallback_active = true
       end
+    end
+
+    scope
+  end
+
+  def dashboard_total_afl_farmer_scope
+    fcoc_value = @dashboard_fcoc_filter_value.presence || dashboard_filter_param(:fcoc, :fco)
+    to_value = @dashboard_to_filter_value.presence || dashboard_filter_param(:to_name, :to)
+    scope = dashboard_afl_fco_to_scope(fcoc_value, to_value)
+    fco_id_values = dashboard_summary_fco_filter_values(fcoc_value).select { |v| v.match?(/\A\d+\z/) }
+
+    ics_value = dashboard_filter_param(:ics, :ics_name)
+    if ics_value.present?
+      normalized_ics = normalize_dashboard_text(ics_value)
+      scope = scope.where(
+        "LOWER(BTRIM(COALESCE(ics_name, ''))) = :ics OR LOWER(BTRIM(COALESCE(ics_id, ''))) = :ics",
+        ics: normalized_ics
+      )
     end
 
     # NEW: month-wise historical cutoff. A specific month means "as it stood

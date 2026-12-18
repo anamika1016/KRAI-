@@ -211,9 +211,13 @@ class DashboardLogicUnitTest < Minitest::Test
   end
 
   # The "Main Major Work Indicator - Other" box totals the saved Other Target
-  # entries, not the target mappings -- see dashboard_other_target_entry_rows.
+  # entries, not just the target mappings -- see dashboard_other_target_entry_rows.
   def test_other_activity_totals_sum_saved_other_target_entries
     c = controller
+    # Isolates the standalone-entry path this test is about: no real
+    # target_mappings means dashboard_other_mapping_progress_rows' own
+    # target_mapping-linked half contributes nothing here.
+    c.define_singleton_method(:dashboard_target_mappings) { [] }
     entries = [
       { "main_activity" => "Other", "fco_name" => "FCO-C Sausar", "target" => 40, "achievement" => 30 },
       { "main_activity" => "Other", "fco_name" => "FCO-C Turekela", "target" => 20, "achievement" => 20 }
