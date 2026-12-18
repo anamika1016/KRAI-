@@ -192,6 +192,7 @@ LEFT JOIN farmer_vrp_details fvd
 
 WHERE a.fco_id IN (:fco_ids) AND a.id IN (:visible_farmer_ids)
   AND td.farmer_id IS NULL
+  %{turekela_filter}
 
 ORDER BY
     a.fco_id,

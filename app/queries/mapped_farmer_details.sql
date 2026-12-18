@@ -5,6 +5,7 @@ WITH selected_farmers AS MATERIALIZED (
     SELECT a.*
     FROM public.afls a
     WHERE a.fco_id IN (:fco_ids) AND a.id IN (:visible_farmer_ids)
+      %{turekela_filter}
 ),
 august_any_mapping AS (
     SELECT

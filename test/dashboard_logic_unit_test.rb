@@ -267,4 +267,83 @@ class DashboardLogicUnitTest < Minitest::Test
     c.define_singleton_method(:dashboard_training_participation_records) { |**_| raise "Unused training records loaded" }
     assert_equal({ total: 7 }, c.send(:training_participation_dashboard_counts_uncached, month_name: "July", fcoc_name: nil))
   end
+
+  def capture_sql_for(c)
+    sql_queries = []
+    connection = ActiveRecord::Base.connection
+    original_sanitize = ActiveRecord::Base.method(:sanitize_sql_array)
+    ActiveRecord::Base.define_singleton_method(:sanitize_sql_array) do |statement|
+      sql, binds = statement
+      sql.gsub(/(?<!:):([a-z_]+)/) do
+        Array(binds.fetch(Regexp.last_match(1).to_sym)).map { |value| "'#{value}'" }.join(", ")
+      end
+    end
+    original_exec_query = connection.method(:exec_query)
+    connection.define_singleton_method(:exec_query) { |sql| sql_queries << sql; [] }
+    yield c
+    sql_queries
+  ensure
+    connection.define_singleton_method(:exec_query, original_exec_query)
+    ActiveRecord::Base.define_singleton_method(:sanitize_sql_array, original_sanitize)
+  end
+
+  def turekela_sql_controller(month)
+    c = controller(month: month)
+    c.define_singleton_method(:current_app_user) { { "role" => "admin", "user_type" => "admin" } }
+    c.define_singleton_method(:training_fcoc_ids_from_param) { |_| ["1006"] }
+    c.define_singleton_method(:dashboard_visible_target_scope) { OpenStruct.new(to_sql: "SELECT * FROM target_mappings") }
+    c.define_singleton_method(:dashboard_visible_farmer_scope) { OpenStruct.new(to_sql: "SELECT * FROM afls") }
+    c.define_singleton_method(:selected_participation_sql_week) { nil }
+    c
+  end
+
+  # Reported: the farmer master already in production is the December-onward
+  # baseline (hand-set to status 0); a separate upload specifically for the
+  # November-or-before period carries status 1, matched back onto existing
+  # rows by their own ID -- and only Turekela has this split, so every
+  # afl-scoped dashboard query has to carry the right guard for whichever
+  # month is selected. This test sits at the SQL layer precisely because the
+  # dev database doesn't have real monthly AFL data to exercise this end to
+  # end.
+  def test_turekela_status_filter_expects_1_through_november
+    c = turekela_sql_controller("November")
+    sql_queries = capture_sql_for(c) do
+      c.send(:compute_farmer_training_mapped_farmer_count_and_popups, month_name: "November", fcoc_name: "Turekela")
+      c.send(:farmer_training_attendance_counts_by_fco, month_name: "November", fcoc_name: "Turekela")
+    end
+
+    assert_operator sql_queries.size, :>, 0
+    sql_queries.each do |sql|
+      assert_includes sql, "fco_id <> '1006'"
+      assert_includes sql, "status = '1'"
+      refute_includes sql, "%{"
+    end
+  end
+
+  def test_turekela_status_filter_switches_to_0_from_december
+    c = turekela_sql_controller("December")
+    sql_queries = capture_sql_for(c) do
+      c.send(:compute_farmer_training_mapped_farmer_count_and_popups, month_name: "December", fcoc_name: "Turekela")
+      c.send(:farmer_training_attendance_counts_by_fco, month_name: "December", fcoc_name: "Turekela")
+    end
+
+    assert_operator sql_queries.size, :>, 0
+    sql_queries.each do |sql|
+      assert_includes sql, "fco_id <> '1006'"
+      assert_includes sql, "status = '0'"
+      refute_includes sql, "%{"
+    end
+  end
+
+  # No month selected ("All Months") -- there is no month to compare against,
+  # so neither query should mention afl status at all.
+  def test_turekela_status_filter_is_absent_for_all_months
+    c = turekela_sql_controller("")
+    sql_queries = capture_sql_for(c) do
+      c.send(:compute_farmer_training_mapped_farmer_count_and_popups, month_name: nil, fcoc_name: "Turekela")
+    end
+
+    assert_operator sql_queries.size, :>, 0
+    sql_queries.each { |sql| refute_match(/a\.status/i, sql) }
+  end
 end

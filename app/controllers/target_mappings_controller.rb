@@ -677,6 +677,7 @@ class TargetMappingsController < ApplicationController
       parsed_ics_name,
       parsed_village_values.map(&:last)
     )
+      .merge(Afl.turekela_filtered(month_name))
       .to_a
       .then do |afls|
         profiles_by_id = target_farmer_profiles_by_id(afls)

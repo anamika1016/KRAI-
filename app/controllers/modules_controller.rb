@@ -6852,6 +6852,8 @@ class ModulesController < ApplicationController
       binds[:fco_names] = fco_names.map { |name| normalize_dashboard_text(name) }.reject(&:blank?).uniq
     end
     conditions << "(#{fcoc_conditions.join(' OR ')})" if fcoc_conditions.any?
+    turekela_condition = Afl.turekela_status_sql_condition(month_name, "a")
+    conditions << turekela_condition if turekela_condition
 
     sql = <<~SQL.squish
       SELECT COUNT(DISTINCT CASE
@@ -6951,6 +6953,8 @@ class ModulesController < ApplicationController
     # No afls join existed here before; added one so a.ics_id is available.
     to_ics_ids = to_name.present? ? dashboard_to_mapped_ics_ids(fcoc_name, to_name) : nil
     to_filter_sql = to_ics_ids.present? ? "AND LOWER(BTRIM(a.ics_id)) IN (:to_ics_ids)" : ""
+    turekela_condition = Afl.turekela_status_sql_condition(month_name, "a")
+    turekela_filter_sql = turekela_condition ? "AND #{turekela_condition}" : ""
 
     sql = <<~SQL.squish
       SELECT
@@ -6968,6 +6972,7 @@ class ModulesController < ApplicationController
       WHERE #{month_filter_sql}
         #{fco_filter_sql}
         #{to_filter_sql}
+        #{turekela_filter_sql}
       GROUP BY t.fco_id
       ORDER BY t.fco_id;
     SQL
@@ -7008,7 +7013,8 @@ class ModulesController < ApplicationController
     selected_month = month_name.presence || "August"
     fco_ids = training_fcoc_ids_from_param(fcoc_name)
     fco_values = fco_ids.flat_map { |id| training_fcoc_filter_values(id) }.uniq.map(&:downcase)
-    fco_filter_sql = "AND LOWER(BTRIM(a.fco_id)) IN (:fco_ids)"
+    turekela_condition = Afl.turekela_status_sql_condition(month_name, "a")
+    fco_filter_sql = "AND LOWER(BTRIM(a.fco_id)) IN (:fco_ids)#{" AND #{turekela_condition}" if turekela_condition}"
     fco_filter_t = "AND (LOWER(BTRIM(t.fco_id)) IN (:fco_values) OR LOWER(BTRIM(t.fco_name)) IN (:fco_values))"
     # TO filter: same Condition 1/2 rule as the Dashboard Summary cards.
     to_ics_ids = to_name.present? ? dashboard_to_mapped_ics_ids(fcoc_name, to_name) : nil
@@ -7264,6 +7270,8 @@ class ModulesController < ApplicationController
 
     month_filter_sql = all_months ? "" : "AND LOWER(TRIM(mr.data::jsonb ->> 'month')) = :month_name"
     week_filter_sql = all_months ? "" : training_participation_week_filter_sql(selected_participation_sql_week)
+    turekela_condition = Afl.turekela_status_sql_condition(month_name, "a")
+    turekela_filter_sql = turekela_condition ? "AND #{turekela_condition}" : ""
 
     sql = <<~SQL
       WITH attendance AS MATERIALIZED (
@@ -7286,6 +7294,7 @@ class ModulesController < ApplicationController
       JOIN attendance ON attendance.farmer_id = a.id::text
       WHERE LOWER(BTRIM(a.fco_id)) IN (:fco_ids)
         #{to_filter_sql}
+        #{turekela_filter_sql}
       GROUP BY a.fco_id
       ORDER BY a.fco_id
     SQL
@@ -7407,6 +7416,8 @@ class ModulesController < ApplicationController
     week_filter = all_months ? "" : training_participation_week_filter_sql(week_number || selected_participation_sql_week)
     entry_month_filter = all_months ? "" : "AND LOWER(TRIM(mr.data::jsonb ->> 'month')) = :month_name"
     month_label = all_months ? "All Months" : selected_month
+    turekela_condition = Afl.turekela_status_sql_condition(month_name, "a")
+    turekela_filter_sql = turekela_condition ? "AND #{turekela_condition}" : ""
 
     if status.to_s == "green" || status.to_s == "1_plus_trainings" || status.to_s == "more_than_1"
       fco_filter_sql = "AND LOWER(BTRIM(a.fco_id)) IN (:fco_ids)"
@@ -7459,6 +7470,7 @@ class ModulesController < ApplicationController
         INNER JOIN public.afls a
             ON a.id::text = at.farmer_id
         WHERE LOWER(BTRIM(a.fco_id)) IN (:fco_ids)
+          #{turekela_filter_sql}
         GROUP BY
             a.id,
             a.fco_id,
@@ -7574,6 +7586,7 @@ class ModulesController < ApplicationController
         INNER JOIN public.afls a
             ON a.id::text = at.farmer_id
         WHERE LOWER(BTRIM(a.fco_id)) IN (:fco_ids)
+          #{turekela_filter_sql}
         GROUP BY
             a.id,
             a.fco_id,
@@ -7635,7 +7648,7 @@ class ModulesController < ApplicationController
     end
 
     fco_filter_t  = "AND t.fco_id IN (:fco_ids)"
-    fco_filter_a  = "AND a.fco_id IN (:fco_ids)"
+    fco_filter_a  = "AND a.fco_id IN (:fco_ids) #{turekela_filter_sql}"
 
     sql = case status.to_s
     when "unique", "mapped"
@@ -7741,7 +7754,8 @@ class ModulesController < ApplicationController
     use_all_month_predicates = all_months
     month_predicates = {
       "target_month_filter" => use_all_month_predicates ? "TRUE" : "LOWER(TRIM(t.month_name)) = :month_name",
-      "entry_month_filter" => use_all_month_predicates ? "TRUE" : "LOWER(TRIM(mr.data::jsonb ->> 'month')) = :month_name"
+      "entry_month_filter" => use_all_month_predicates ? "TRUE" : "LOWER(TRIM(mr.data::jsonb ->> 'month')) = :month_name",
+      "turekela_filter" => turekela_condition ? "AND #{turekela_condition}" : ""
     }
     sql = sql.gsub(/%\{(\w+)\}/) { month_predicates.fetch(Regexp.last_match(1)) }
     sql = sql.gsub("WHERE mr.module_slug = 'training-form'", "WHERE mr.module_slug = 'training-form' #{week_filter}")
@@ -11928,7 +11942,7 @@ class ModulesController < ApplicationController
     summary = jeevika_jankar_bill_process_totals(record)
     return { target: summary[:target], achievement: summary[:achievement] } if summary
 
-    totals = jeevika_bill_item_totals(record.data["bill_items"])
+    totals = jeevika_jankar_bill_item_totals(record.data["bill_items"])
     if totals[:has_items]
       return {
         target: dashboard_quantity(totals[:target]),
@@ -13992,6 +14006,19 @@ class ModulesController < ApplicationController
     ].compact.uniq
     value = first_present_data(record, *keys)
     return approval_level_display_label(value) if field == "Approval Level"
+    # Other/Seed Distribution/PAPL360 Target lists showed this field exactly as
+    # saved -- some records had it typed as YYYY-MM-DD, others as DD-MM-YYYY, so
+    # the same column changed format row to row. Every other Completion Date
+    # display in the app (Weekly Activity Target Report, CC Target Status, etc.)
+    # already normalizes to target.completion_date&.strftime("%d-%m-%Y"); match
+    # that same convention here instead of showing the raw stored string.
+    return parse_module_date(value)&.strftime("%d-%m-%Y") || value if field == "Completion Date"
+    # Same cross-page mismatch as Completion Date above: Training Form List
+    # showed this raw ("2026-06-25"), while every training-date report that
+    # reads the same value through bill_display_date (Farmer Training
+    # Participation, ICS Wise Farmer Report, bill detail pages, etc.) already
+    # shows "25/06/2026". Match that existing convention here too.
+    return bill_display_date(value) if ["Training Date", "Next Farmer Training Date"].include?(field)
 
     value
   end

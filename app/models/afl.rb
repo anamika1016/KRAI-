@@ -30,6 +30,49 @@ class Afl < ApplicationRecord
   DATE_COLUMNS = %i[purchase_date date].freeze
   DATETIME_COLUMNS = %i[qrcode_date].freeze
 
+  # Turekela only: the farmer master already in production (status "0", hand-
+  # set) is the December-onward baseline; a separate upload specifically for
+  # the November-or-before period carries status "1" (read straight off that
+  # row's own Status column, same as every other FCO -- see HEADER_ALIASES,
+  # matched back onto the existing rows by their own ID). Which batch counts
+  # for a given month depends on which side of that line the month falls on.
+  # No other FCO is affected -- their farmers are never filtered by status,
+  # and this status column is never written here -- the upload sheet (and
+  # this one manual backfill) are the only source of it.
+  TUREKELA_FCO_ID = "1006"
+
+  # nil means "do not restrict by status" -- used for a blank/unrecognized
+  # month (e.g. "All Months"), where there is no month to compare against.
+  # month_name carries no year anywhere in this app (TargetMapping.month_name
+  # is just "November", "December", ...), so "December or after" can only mean
+  # December itself this cycle -- a later January would read as month index 1
+  # and fall on the November-or-before side. That is an existing limit of the
+  # whole month-name-only data model, not something to special-case here.
+  def self.turekela_expected_status(month_name)
+    month_index = Date::MONTHNAMES.index(month_name.to_s.strip.capitalize)
+    return nil if month_index.nil?
+
+    month_index <= 11 ? "1" : "0"
+  end
+
+  # A bare SQL condition (no leading AND) safe to splice into a raw WHERE
+  # clause: true for every non-Turekela row, and for a Turekela row only when
+  # its status matches what the selected month expects. afl_alias is the
+  # table's alias/name in that query ("a", "afls", ...). The IS NULL branch
+  # keeps a LEFT JOIN's unmatched rows untouched, exactly as before this rule
+  # existed.
+  def self.turekela_status_sql_condition(month_name, afl_alias = "afls")
+    expected_status = turekela_expected_status(month_name)
+    return nil unless expected_status
+
+    "(#{afl_alias}.fco_id IS NULL OR #{afl_alias}.fco_id <> '#{TUREKELA_FCO_ID}' OR #{afl_alias}.status = '#{expected_status}')"
+  end
+
+  def self.turekela_filtered(month_name)
+    condition = turekela_status_sql_condition(month_name)
+    condition ? where(condition) : all
+  end
+
   HEADER_ALIASES = {
     # The sheet's own ID is the farmer's identity: target mappings store these
     # numbers in afl_ids, so a re-upload has to land on the same row instead of
@@ -169,14 +212,30 @@ class Afl < ApplicationRecord
   def self.flush_import_batch(batch, skipped, seen_ids = Set.new)
     return 0 if batch.blank?
 
-    batch = reject_existing_ids(batch, skipped, seen_ids)
-    return 0 if batch.blank?
+    # Reassigning `batch` here used to point the local variable at a brand new
+    # (filtered) array, leaving the caller's own batch array never cleared by
+    # the `ensure` below -- so once a sheet crossed IMPORT_BATCH_SIZE, every
+    # later row re-triggered a flush over an ever-growing, never-shrinking
+    # batch, re-running reject_existing_ids (and re-appending its "already
+    # exists" rows to `skipped`) again and again. A 3,957-row file produced
+    # 5,835,860 skipped entries this way. filtered_batch is a distinct local
+    # so `batch.clear` below always clears the caller's real array. Seeded to
+    # `batch` so the rescue below still has the full batch to fall back to if
+    # reject_existing_ids itself is what raises.
+    filtered_batch = batch
+    filtered_batch = reject_existing_ids(batch, skipped, seen_ids)
+    return 0 if filtered_batch.blank?
 
-    rows = batch.map(&:last)
-    insert_all(rows)
+    rows = filtered_batch.map(&:last)
+    # A status-batch row (one whose sheet carried a Status value) that reused
+    # an existing ID had its :id stripped below so it lands as its own new
+    # row; every other row still carries its sheet id. insert_all requires
+    # every hash in one call to share the same keys, so the two shapes are
+    # inserted in separate calls instead of one mixed-keys call.
+    rows.group_by(&:keys).each_value { |group| insert_all(group) }
     rows.size
   rescue ActiveRecord::RangeError, ActiveRecord::StatementInvalid => e
-    insert_batch_one_by_one(batch, skipped)
+    insert_batch_one_by_one(filtered_batch, skipped)
   ensure
     batch.clear
   end
@@ -186,6 +245,14 @@ class Afl < ApplicationRecord
   # the user needs to see which lines were left out. Checked here, before the
   # insert, so the report says "ID 178026 already exists" instead of a raw
   # Postgres unique-violation message.
+  #
+  # One deliberate exception: a row that carries a Status value and reuses an
+  # existing id (a status-batch upload -- see Afl.turekela_filtered -- that
+  # intentionally repeats a farmer's id to add a second, differently-tagged
+  # row for them) is not skipped. Its :id is dropped instead, so it lands as
+  # its own new row and the original one is left exactly as it was. A row
+  # with no Status value still gets the plain skip-and-report above -- an
+  # ordinary accidental re-upload must not start duplicating farmers.
   def self.reject_existing_ids(batch, skipped, seen_ids)
     numbered = batch.select { |_row_number, attrs| attrs[:id].present? }
     return batch if numbered.empty?
@@ -197,8 +264,13 @@ class Afl < ApplicationRecord
       next false if id.blank?
 
       if already_saved.include?(id)
-        skipped << skipped_row(row_number, "ID already exists. This row was not uploaded.", attrs)
-        true
+        if attrs[:status].present?
+          attrs.delete(:id)
+          false
+        else
+          skipped << skipped_row(row_number, "ID already exists. This row was not uploaded.", attrs)
+          true
+        end
       elsif seen_ids.include?(id)
         skipped << skipped_row(row_number, "ID appears more than once in this file. Only the first row was uploaded.", attrs)
         true
