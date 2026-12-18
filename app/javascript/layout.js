@@ -5806,6 +5806,66 @@ function initDeferredLayoutPage() {
     window.dashboardClockTimer = window.setInterval(renderDashboardClock, 1000);
   }
 
+  // Dashboard filter bar: picking an FCO narrows the TO list to its own sub
+  // offices, and picking a TO narrows the ICS list to that TO's own ICS --
+  // live, without needing "Apply Filters" (a full page reload) just to see
+  // what's available. /dashboard/filter-options reads the same sources the
+  // full dashboard action does, so this never drifts from what Apply
+  // Filters would have shown.
+  const dashFcoSelect = document.querySelector("#dash_fcoc");
+  const dashToSelect = document.querySelector("#dash_to");
+  const dashIcsSelect = document.querySelector("#dash_ics");
+  // initDeferredLayoutPage runs again on every Turbo visit (and more often
+  // still -- language translation, frame loads, etc. all reschedule it), so
+  // without this guard each run stacked another pair of change listeners on
+  // these same selects. Picking a TO then fired N duplicate fetches for the
+  // same query; whichever response landed last won, so a slightly-stale
+  // duplicate could overwrite the freshest one and show the wrong TO's (or
+  // the previous TO's) ICS list. Bind once per element, like cardPopup above.
+  if (dashFcoSelect && dashToSelect && dashIcsSelect && dashFcoSelect.dataset.dashCascadeBound !== "true") {
+    dashFcoSelect.dataset.dashCascadeBound = "true";
+    let dashCascadeRequestToken = 0;
+
+    const repopulate = (select, options, placeholder, keepValue) => {
+      const previousValue = keepValue && select.value;
+      select.innerHTML = "";
+      const placeholderOption = document.createElement("option");
+      placeholderOption.value = "";
+      placeholderOption.textContent = placeholder;
+      select.appendChild(placeholderOption);
+      options.forEach((label) => {
+        const option = document.createElement("option");
+        option.value = label;
+        option.textContent = label;
+        select.appendChild(option);
+      });
+      if (previousValue && options.includes(previousValue)) select.value = previousValue;
+    };
+
+    const refreshDependentOptions = async (resetTo) => {
+      const query = new URLSearchParams();
+      if (dashFcoSelect.value) query.set("fcoc", dashFcoSelect.value);
+      if (!resetTo && dashToSelect.value) query.set("to_name", dashToSelect.value);
+      const requestToken = ++dashCascadeRequestToken;
+      try {
+        const response = await fetch(`/dashboard/filter-options?${query}`, {
+          headers: { Accept: "application/json" }
+        });
+        if (!response.ok || requestToken !== dashCascadeRequestToken) return;
+        const data = await response.json();
+        if (requestToken !== dashCascadeRequestToken) return;
+        if (resetTo) {
+          dashToSelect.value = "";
+          repopulate(dashToSelect, data.to_options || [], "All TO", false);
+        }
+        repopulate(dashIcsSelect, data.ics_options || [], "All ICS", !resetTo);
+      } catch (_error) { /* Leave the current options as they were. */ }
+    };
+
+    dashFcoSelect.addEventListener("change", () => refreshDependentOptions(true));
+    dashToSelect.addEventListener("change", () => refreshDependentOptions(false));
+  }
+
   document.querySelectorAll("[data-approval-levels]").forEach((shell) => {
     const table = shell.querySelector("[data-approval-level-table]");
     const addButton = shell.querySelector("[data-add-approval-level]");

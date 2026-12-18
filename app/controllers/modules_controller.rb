@@ -1225,6 +1225,35 @@ class ModulesController < ApplicationController
   end
 
 
+  # Lets the dashboard filter bar's FCO and TO selects update the TO and ICS
+  # Name selects live, client-side, instead of needing "Apply Filters" (a full
+  # page reload) just to see which TOs/ICS exist under the picked office.
+  # Same sources the full dashboard action itself uses (dashboard_master_to_
+  # options, dashboard_afl_fco_to_scope), so this list never drifts from what
+  # Apply Filters would have shown.
+  def dashboard_filter_options
+    fcoc_value = params[:fcoc].presence
+    to_value = params[:to_name].presence
+
+    to_options = dashboard_master_to_options(fcoc_value)
+      .filter_map { |label| label.to_s.squish.presence }
+      .uniq { |label| dashboard_to_filter_key(label) }
+      .sort_by { |label| dashboard_to_filter_key(label) }
+
+    ics_options = if model_ready?(:Afl)
+      dashboard_afl_fco_to_scope(fcoc_value, to_value)
+        .where.not(ics_id: [nil, ""])
+        .distinct
+        .pluck(:ics_name, :ics_id)
+        .map { |name, id| name.presence || id }
+        .uniq.compact_blank.sort
+    else
+      []
+    end
+
+    render json: { to_options: to_options, ics_options: ics_options }
+  end
+
   # Drill-down for the Demonstration Method View List "Target Farmer Count" column.
   # Lists the targeted farmers (from target_mappings.afl_ids) for one JJ + month,
   # restricted to the farmers/targets the current user is allowed to see.

@@ -160,6 +160,7 @@ Rails.application.routes.draw do
   post "assistant/chat", to: "assistant#chat", as: :assistant_chat
 
   get "dashboard", to: "modules#dashboard", as: :dashboard
+  get "dashboard/filter-options", to: "modules#dashboard_filter_options", as: :dashboard_filter_options
   get "dashboard/cc-jj-work-status", to: "modules#dashboard", defaults: { work_status_list: "true" }, as: :cc_jj_work_status_list
   get "dashboard/cc-target-status", to: "modules#cc_target_status_list", as: :cc_target_status_list
   get "dashboard/demonstration-method", to: "modules#dashboard", defaults: { demonstration_list: "true" }, as: :demonstration_method_list
