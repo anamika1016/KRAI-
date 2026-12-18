@@ -5095,8 +5095,17 @@ class ModulesController < ApplicationController
     # by the end of that month" -- only farmers already added to the system
     # by then count, not ones added afterwards. "All Months" keeps the full
     # current total, matching the card's original (pre-TO-filter) behaviour.
+    #
+    # Turekela does not use this heuristic: its November-or-before batch is
+    # deliberately re-uploaded in December (carrying its own Status value),
+    # so "created today" is normal for a farmer that still belongs to
+    # November's count. Afl.turekela_filtered already answers "which month
+    # does this row belong to" correctly there, so the created_at cutoff is
+    # skipped in favour of it for this FCO only.
     month_value = @dashboard_month_filter_value.presence || dashboard_filter_param(:month, :training_month)
-    if month_value.present? && month_value.to_s.casecmp("all").nonzero?
+    if fco_id_values.map(&:to_s) == [Afl::TUREKELA_FCO_ID]
+      scope = Afl.turekela_filtered(month_value).merge(scope)
+    elsif month_value.present? && month_value.to_s.casecmp("all").nonzero?
       month_index = dashboard_month_index(month_value)
       if month_index <= 12
         month_cutoff = Date.civil(Time.zone.today.year, month_index, 1).next_month
