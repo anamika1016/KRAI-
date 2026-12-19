@@ -11978,10 +11978,13 @@ class ModulesController < ApplicationController
       bill_month = data["bill_month"].to_s
       next if selected_month.present? && bill_month != selected_month
 
+      vrp = jeevika_bill_vrp(record)
       {
         id: record.id,
         jeevika_jankar_name: (data["select_vrp_name"].presence || data["jeevika_jankar_name"].presence ||
-          jeevika_bill_vrp(record)&.name).to_s,
+          vrp&.name).to_s,
+        to_name: vrp&.to_name.to_s.presence || "-",
+        fco_name: vrp&.fcoc.to_s.presence || "-",
         bill_month: bill_month,
         ratings: JEEVIKA_JANKAR_OBSERVATION_PARAMETERS.map do |parameter|
           option_key = observations[parameter[:key]].to_s
@@ -12012,11 +12015,11 @@ class ModulesController < ApplicationController
   end
 
   def jeevika_jankar_observation_export_rows
-    headers = ["Jeevika Jankar Name", "Bill Month"] +
+    headers = ["Jeevika Jankar Name", "TO Name", "FCO Name", "Bill Month"] +
       JEEVIKA_JANKAR_OBSERVATION_PARAMETERS.each_with_index.map { |parameter, index| "#{index + 1}. #{parameter[:short_label]}" } +
       ["Score", "Score %", "Overall"]
     rows = Array(@observation_rows).map do |row|
-      [row[:jeevika_jankar_name].presence || "-", row[:bill_month].presence || "-"] +
+      [row[:jeevika_jankar_name].presence || "-", row[:to_name].presence || "-", row[:fco_name].presence || "-", row[:bill_month].presence || "-"] +
         row[:ratings].map { |rating| rating[:label].presence || "Not Rated" } +
         ["#{row[:score_earned]}/#{row[:score_maximum]}", "#{row[:score_percentage]}%", row[:grade][:label]]
     end
@@ -12127,6 +12130,8 @@ class ModulesController < ApplicationController
       bank_row = jeevika_bill_bank_rows(record).first || {}
 
       row.merge(
+        to_name: vrp&.to_name.to_s.presence || "-",
+        fco_name: vrp&.fcoc.to_s.presence || "-",
         bank_name: bank_row[:bank_name].presence || "-",
         ifsc_code: bank_row[:ifsc_code].presence || "-",
         account_number: bank_row[:account_number].presence || "-",
@@ -12226,6 +12231,8 @@ class ModulesController < ApplicationController
           jeevika_jankar_id: item["jeevika_jankar_id"].presence || "-",
           name: item["jeevika_jankar_name"].presence || vrp&.name.presence || "-",
           mobile_no: vrp&.mobile_no.presence || "-",
+          to_name: vrp&.to_name.to_s.presence || "-",
+          fco_name: vrp&.fcoc.to_s.presence || "-",
           financial_year: item["financial_year"].presence || jeevika_month_financial_year(item["bill_month"]).presence || "-",
           bill_month: item["bill_month"].presence || "-",
           approval_date: item["approval_date"].presence || record.data["approval_date"].presence || "-",
