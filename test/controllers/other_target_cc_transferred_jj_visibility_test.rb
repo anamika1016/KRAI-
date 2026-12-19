@@ -71,7 +71,8 @@ class OtherTargetCcTransferredJjVisibilityTest < ActiveSupport::TestCase
     headers = ModulesController::OTHER_INDICATOR_LIST_HEADERS.keys
     assert_equal "Village Name", headers[headers.index("ICS Name") + 1]
     assert_equal "TO Sausar", rows.first["to_name"]
-    controller.instance_variable_set(:@filtered_targets, [])
+    controller.params = ActionController::Parameters.new(month: "all", ics: "Missing ICS")
+    controller.instance_variable_set(:@dashboard_filter_param_cache, {})
     assert_empty controller.send(:dashboard_other_mapping_progress_rows)
   end
 

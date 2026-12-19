@@ -2574,6 +2574,11 @@ class ModulesController < ApplicationController
     fco = dashboard_filter_param(:fcoc, :fco).presence || @dashboard_fcoc_filter_value
     to_value = @dashboard_to_filter_value.presence || dashboard_filter_param(:to_name, :to) || dashboard_user_sub_office_to_value
     to_ics_ids = Array(dashboard_to_mapped_ics_ids(fco, to_value)) if to_value.present?
+    selected_ics = dashboard_filter_param(:ics)
+    selected_cluster = dashboard_filter_param(:cluster_incharge)
+    selected_post = dashboard_filter_param(:post)
+    selected_vrp = dashboard_filter_param(:vrp_id)
+    search = dashboard_filter_param(:search).to_s.downcase.strip
     # A selected TO must never inherit the whole FCO's Other targets when it
     # has no ICS mapping. The cards and View List share this scope. A
     # standalone Other Target entry (below) follows the dashboard's usual
@@ -2583,14 +2588,22 @@ class ModulesController < ApplicationController
     rows = if to_value.present? && to_ics_ids.empty?
       []
     else
-      # Reuse the dashboard scope so View List and Excel retain every top filter.
-      source_targets = defined?(@filtered_targets) ? @filtered_targets : dashboard_target_mappings
+      # Other indicators have their own panel. The training activity selector
+      # has already removed them from @filtered_targets, so start from the
+      # user's visible mappings and apply this panel's filters below.
+      source_targets = dashboard_target_mappings
       targets = source_targets.select do |target|
         setting = jeevika_jankar_activity_setting_for(target, settings, sub_settings)
         next false unless normalize_dashboard_text(setting&.dig(:main_activity_type)) == "other"
         next false if month.present? && normalize_dashboard_text(target.month_name) != month
         next false if fco.present? && dashboard_bare_fco_name(target.fco_name) != dashboard_bare_fco_name(fco)
         next false if to_value.present? && !to_ics_ids.include?(normalize_dashboard_text(target.ics_id))
+        next false if selected_ics.present? && (target.ics_name.presence || target.ics_id).to_s != selected_ics.to_s
+        next false if selected_cluster.present? && !cluster_label_matches?(selected_cluster, target.vrp&.cluster_incharge)
+        next false if selected_post.present? && target.vrp&.role != selected_post
+        next false if selected_vrp.present? && target.vrp_id != selected_vrp.to_i
+        next false if search.present? && [target.vrp&.name, target.month_name, target.village_name,
+          target.main_activity_name, target.activity_name].none? { |value| value.to_s.downcase.include?(search) }
 
         true
       end

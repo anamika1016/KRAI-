@@ -69,4 +69,43 @@ class OtherTargetDashboardProgressTest < ActiveSupport::TestCase
     record.update!(data: record.data.merge("approval_status" => "Rejected"))
     assert_empty controller.send(:approved_other_target_achievement_index)
   end
+
+  test "Other panel retains linked mappings under the training selector and scopes month FCO and TO" do
+    controller = ModulesController.new
+    controller.params = ActionController::Parameters.new(fcoc: "FCO-C Sausar")
+    controller.instance_variable_set(:@filtered_targets, [])
+    controller.instance_variable_set(:@dashboard_month_filter_value, "November")
+    controller.instance_variable_set(:@dashboard_to_filter_value, "Selected TO")
+    targets = [
+      ["November", "FCO-C Sausar", "10"],
+      ["October", "FCO-C Sausar", "10"],
+      ["November", "FCO-C Turekela", "10"],
+      ["November", "FCO-C Sausar", "20"]
+    ].each_with_index.map do |(month, fco, ics), index|
+      TargetMapping.new(id: 800 + index, month_name: month, fco_name: fco, ics_id: ics,
+        main_activity_name: "Internal Inspection", activity_name: "Document", target_quantity: 8)
+    end
+    controller.define_singleton_method(:dashboard_standalone_other_target_rows) { [] }
+    controller.define_singleton_method(:dashboard_target_mappings) { targets }
+    controller.define_singleton_method(:dashboard_to_mapped_ics_ids) { |*_| ["10"] }
+    controller.define_singleton_method(:jeevika_jankar_main_activity_settings) { [] }
+    controller.define_singleton_method(:jeevika_jankar_sub_activity_settings) { |_| [] }
+    controller.define_singleton_method(:jeevika_jankar_activity_setting_for) { |*_| { main_activity_type: "Other" } }
+    controller.define_singleton_method(:vrp_target_completed_quantity) { |*_, **_| 3 }
+
+    rows = controller.send(:dashboard_other_mapping_progress_rows)
+    assert_equal [targets.first.id.to_s], rows.map { |row| row["target_mapping_id"] }
+    totals = controller.send(:dashboard_other_activity_totals)
+    assert_equal 8, totals[:mapped_farmer]
+    assert_equal 3, totals[:achievement_farmer]
+    assert_equal 5, totals[:pending_farmer]
+    assert_equal 37.5, totals[:achieved]
+
+    { ics: "20", cluster_incharge: "Other CC", post: "Other Post",
+      vrp_id: "999", search: "unmatched village" }.each do |key, value|
+      controller.params = ActionController::Parameters.new(fcoc: "FCO-C Sausar", key => value)
+      controller.instance_variable_set(:@dashboard_filter_param_cache, {})
+      assert_empty controller.send(:dashboard_other_mapping_progress_rows), "must retain #{key} filter"
+    end
+  end
 end
