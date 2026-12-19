@@ -5211,14 +5211,21 @@ class ModulesController < ApplicationController
     # does this row belong to" correctly there, so the created_at cutoff is
     # skipped in favour of it for this FCO only.
     month_value = @dashboard_month_filter_value.presence || dashboard_filter_param(:month, :training_month)
+
+    # TEMP, Dashboard Summary cards only (2026-12-19, explicit request): every
+    # Turekela row counts only if status is "0" (December), for every month
+    # AND regardless of which FCO(s) are selected -- "All FCO" must not let
+    # status "1" rows back in just because the FCO filter isn't narrowed to
+    # Turekela alone. This condition is a no-op for every non-Turekela row
+    # (see Afl.turekela_status_sql_condition), so merging it in unconditionally
+    # is safe. To restore the normal dynamic Nov=1/Dec=0 split, delete this
+    # line and move the commented line below back inside the `if` below it.
+    scope = Afl.turekela_filtered("December").merge(scope)
+    # scope = Afl.turekela_filtered(month_value).merge(scope) if fco_id_values.map(&:to_s) == [Afl::TUREKELA_FCO_ID]
+
     if fco_id_values.map(&:to_s) == [Afl::TUREKELA_FCO_ID]
-      # TEMP, Dashboard Summary cards only (2026-12-19, explicit request): the
-      # status "1" (November-or-before) branch is disabled here for now, for
-      # every month -- only status "0" (December) is used, regardless of the
-      # month filter. To restore the normal dynamic Nov=1/Dec=0 split, delete
-      # the line below and uncomment the one above it.
-      # scope = Afl.turekela_filtered(month_value).merge(scope)
-      scope = Afl.turekela_filtered("December").merge(scope)
+      # Turekela's own status rule above already answers "which month does
+      # this row belong to" -- no separate created_at cutoff needed here.
     elsif month_value.present? && month_value.to_s.casecmp("all").nonzero?
       month_index = dashboard_month_index(month_value)
       if month_index <= 12
