@@ -1772,8 +1772,8 @@
             <tr>
               <th>Jeevika Jankar ID</th>
               <th>Name</th>
-              <th>TO Name</th>
               <th>FCO Name</th>
+              <th>TO Name</th>
               <th>Mobile</th>
               <th>Financial Year</th>
               <th>Bill Month</th>
@@ -1792,8 +1792,8 @@
                 <tr>
                   <td><%= row[:jeevika_jankar_id] %></td>
                   <td><%= row[:name] %></td>
-                  <td><%= row[:to_name] %></td>
                   <td><%= row[:fco_name] %></td>
+                  <td><%= row[:to_name] %></td>
                   <td><%= row[:mobile_no] %></td>
                   <td><%= row[:financial_year] %></td>
                   <td><%= row[:bill_month] %></td>
@@ -1861,8 +1861,8 @@
               <th>Jeevika Jankar ID</th>
               <th>Status</th>
               <th>Name</th>
-              <th>TO Name</th>
               <th>FCO Name</th>
+              <th>TO Name</th>
               <th>Financial Year</th>
               <th>Bill Month</th>
               <th>Activity Group</th>
@@ -1884,8 +1884,8 @@
                   <td><%= row[:vrp_id].presence || "-" %></td>
                   <td><span class="grid-status <%= row[:status_class] %>"><%= row[:status] %></span></td>
                   <td><%= row[:name].presence || "-" %></td>
-                  <td><%= row[:to_name] %></td>
                   <td><%= row[:fco_name] %></td>
+                  <td><%= row[:to_name] %></td>
                   <td><%= row[:financial_year] %></td>
                   <td><%= row[:bill_month] %></td>
                   <td><%= row[:activity_groups] %></td>
@@ -1958,8 +1958,8 @@
           <thead>
             <tr>
               <th>Jeevika Jankar Name</th>
-              <th>TO Name</th>
               <th>FCO Name</th>
+              <th>TO Name</th>
               <th>Bill Month</th>
               <% ModulesController::JEEVIKA_JANKAR_OBSERVATION_PARAMETERS.each_with_index do |parameter, index| %>
                 <th class="observation-rating-head" title="<%= parameter[:label] %>">
@@ -1975,8 +1975,8 @@
               <% @observation_rows.each do |row| %>
                 <tr>
                   <td><%= row[:jeevika_jankar_name].presence || "-" %></td>
-                  <td><%= row[:to_name].presence || "-" %></td>
                   <td><%= row[:fco_name].presence || "-" %></td>
+                  <td><%= row[:to_name].presence || "-" %></td>
                   <td><%= row[:bill_month].presence || "-" %></td>
                   <% row[:ratings].each do |rating| %>
                     <td>

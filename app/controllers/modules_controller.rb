@@ -12015,11 +12015,11 @@ class ModulesController < ApplicationController
   end
 
   def jeevika_jankar_observation_export_rows
-    headers = ["Jeevika Jankar Name", "TO Name", "FCO Name", "Bill Month"] +
+    headers = ["Jeevika Jankar Name", "FCO Name", "TO Name", "Bill Month"] +
       JEEVIKA_JANKAR_OBSERVATION_PARAMETERS.each_with_index.map { |parameter, index| "#{index + 1}. #{parameter[:short_label]}" } +
       ["Score", "Score %", "Overall"]
     rows = Array(@observation_rows).map do |row|
-      [row[:jeevika_jankar_name].presence || "-", row[:to_name].presence || "-", row[:fco_name].presence || "-", row[:bill_month].presence || "-"] +
+      [row[:jeevika_jankar_name].presence || "-", row[:fco_name].presence || "-", row[:to_name].presence || "-", row[:bill_month].presence || "-"] +
         row[:ratings].map { |rating| rating[:label].presence || "Not Rated" } +
         ["#{row[:score_earned]}/#{row[:score_maximum]}", "#{row[:score_percentage]}%", row[:grade][:label]]
     end
