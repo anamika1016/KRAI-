@@ -2685,10 +2685,21 @@ class ModulesController < ApplicationController
     # Limited to the configured FCOs (FcoDirectory) and narrowed to one when the
     # dashboard has an FCO selected. The name is stored both as "Sausar" and
     # "FCO-C Sausar", so match the prefix-stripped form as well as the raw one.
+    #
+    # The "other-target" form's field for this is labelled "Department", not
+    # "FCO Name" -- the List page only shows it under that label by reading it
+    # through module_field_aliases' "FCO Name" chain (fco_name, then
+    # trainee_department, then department, then fcoc_name). This query has to
+    # walk the same chain, or it compares against a key ('fcoc_name') that is
+    # never actually populated and silently matches nothing, for any month.
+    fco_name_column = "COALESCE(NULLIF(BTRIM(data::jsonb->>'fco_name'), ''), " \
+      "NULLIF(BTRIM(data::jsonb->>'trainee_department'), ''), " \
+      "NULLIF(BTRIM(data::jsonb->>'department'), ''), " \
+      "NULLIF(BTRIM(data::jsonb->>'fcoc_name'), ''), '')"
     selected_fco = dashboard_filter_param(:fcoc, :fco).presence || @dashboard_fcoc_filter_value
     conditions << <<~COND.squish
-      (LOWER(BTRIM(REGEXP_REPLACE(COALESCE(data::jsonb->>'fcoc_name', ''), '^fco[- ]*c?[- ]*', '', 'i'))) IN (:fco_values)
-        OR LOWER(BTRIM(COALESCE(data::jsonb->>'fcoc_name', ''))) IN (:fco_values))
+      (LOWER(REGEXP_REPLACE(#{fco_name_column}, '^fco[- ]*c?[- ]*', '', 'i')) IN (:fco_values)
+        OR LOWER(#{fco_name_column}) IN (:fco_values))
     COND
     binds[:fco_values] = dashboard_summary_fco_filter_values(selected_fco)
 
@@ -2743,7 +2754,7 @@ class ModulesController < ApplicationController
 
     sql = <<~SQL.squish
       SELECT data::jsonb->>'jeevika_jankar_name' AS jeevika_jankar_name,
-             data::jsonb->>'fcoc_name' AS fco_name,
+             #{fco_name_column} AS fco_name,
              data::jsonb->>'month' AS month,
              data::jsonb->>'main_activity' AS main_activity,
              data::jsonb->>'sub_activity' AS sub_activity,
