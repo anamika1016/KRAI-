@@ -157,6 +157,14 @@ class AflsController < ApplicationController
       )
     end
 
+    # TEMP, Dashboard Summary's View List only (2026-12-19, explicit request):
+    # @summary_mode is only ever set by the Total ICS/Villages/Farmer Count
+    # cards' "View List" links, so this matches dashboard_total_afl_farmer_
+    # scope's same temporary override there -- Turekela rows show status "0"
+    # (December) only, status "1" disabled for now, regardless of month. The
+    # condition passes every non-Turekela row through untouched either way.
+    scope = Afl.turekela_filtered("December").merge(scope) if @summary_mode.present?
+
     if @summary_mode.blank?
       target_farmer_ids = target_mapping_farmer_ids_for_filters
       scope = scope.where(id: target_farmer_ids) if target_farmer_ids

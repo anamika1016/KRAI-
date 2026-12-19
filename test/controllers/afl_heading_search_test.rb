@@ -129,8 +129,11 @@ class AflHeadingSearchTest < ActionDispatch::IntegrationTest
   private
 
   def farmer(fco_id, fco, ics_name, farmer_name, tracenet)
+    # Real Turekela AFL rows always carry an explicit status ("0" or "1",
+    # see Afl.turekela_filtered) -- set here so this FCO-agnostic fixture
+    # isn't accidentally filtered out by that Turekela-only rule.
     Afl.create!(fco_id: fco_id, fco: fco, ics_id: "ics-#{ics_name.parameterize}", ics_name: ics_name,
       village_id: "v-#{tracenet}", village_name: "Village #{tracenet}",
-      farmer_name: farmer_name, father_name: "Father", tracenet_no: tracenet)
+      farmer_name: farmer_name, father_name: "Father", tracenet_no: tracenet, status: "0")
   end
 end

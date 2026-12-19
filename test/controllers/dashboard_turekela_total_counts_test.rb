@@ -19,6 +19,11 @@ class DashboardTurekelaTotalCountsTest < ActiveSupport::TestCase
     c
   end
 
+  # TEMP, Dashboard Summary cards only (2026-12-19, explicit request): status
+  # "1" is disabled here for now -- every month shows the status "0" row only.
+  # When the dynamic Nov=1/Dec=0 split is restored in dashboard_total_afl_
+  # farmer_scope, restore this test's original assertions (November -> the
+  # status=1 row, December -> the status=0 row) too.
   test "a Turekela status-batch row uploaded today still counts for the month its Status tags it for" do
     december_baseline = Afl.create!(farmer_name: "December Baseline", fco_id: Afl::TUREKELA_FCO_ID,
       ics_id: "ics-turekela-a", village_id: "village-turekela-a", status: "0", created_at: Time.current)
@@ -28,7 +33,7 @@ class DashboardTurekelaTotalCountsTest < ActiveSupport::TestCase
     november_count = controller_for("November", "FCO-C Turekela").send(:dashboard_total_afl_farmer_scope).count
     december_count = controller_for("December", "FCO-C Turekela").send(:dashboard_total_afl_farmer_scope).count
 
-    assert_equal 1, november_count, "November must count the status=1 row, not the empty created_at-cutoff result"
+    assert_equal 1, november_count, "status 1 is temporarily disabled -- November must also show only the status=0 row"
     assert_equal 1, december_count, "December must count the status=0 row"
   end
 

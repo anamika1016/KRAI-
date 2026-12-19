@@ -5212,7 +5212,13 @@ class ModulesController < ApplicationController
     # skipped in favour of it for this FCO only.
     month_value = @dashboard_month_filter_value.presence || dashboard_filter_param(:month, :training_month)
     if fco_id_values.map(&:to_s) == [Afl::TUREKELA_FCO_ID]
-      scope = Afl.turekela_filtered(month_value).merge(scope)
+      # TEMP, Dashboard Summary cards only (2026-12-19, explicit request): the
+      # status "1" (November-or-before) branch is disabled here for now, for
+      # every month -- only status "0" (December) is used, regardless of the
+      # month filter. To restore the normal dynamic Nov=1/Dec=0 split, delete
+      # the line below and uncomment the one above it.
+      # scope = Afl.turekela_filtered(month_value).merge(scope)
+      scope = Afl.turekela_filtered("December").merge(scope)
     elsif month_value.present? && month_value.to_s.casecmp("all").nonzero?
       month_index = dashboard_month_index(month_value)
       if month_index <= 12
