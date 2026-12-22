@@ -2279,7 +2279,7 @@ class ModulesController < ApplicationController
             end
           end
           stream_module_download(
-            XlsxExporter.stream(headers: @module[:fields], rows: rows, sheet_name: @module[:title]),
+            XlsxExporter.stream(headers: @module[:fields].map { |field| helpers.resource_person_label(field) }, rows: rows, sheet_name: @module[:title]),
             filename: "training_form_records_#{Date.current}.xlsx", type: XlsxExporter::MIME_TYPE
           )
           return
@@ -11732,7 +11732,11 @@ class ModulesController < ApplicationController
     field_keys = fields.map { |field| field.parameterize(separator: "_") }
 
     CSV.generate(headers: true) do |csv|
-      csv << fields
+      # resource_person_label only changes text for fields with an explicit
+      # alias (e.g. "Trainer Name" -> "Jeevika Jankar Name"); any other field
+      # name passes through unchanged, so this stays a no-op for every module
+      # that never needed the renamed label in the first place.
+      csv << fields.map { |field| helpers.resource_person_label(field) }
       records.each do |record|
         csv << fields.zip(field_keys).map do |field, key|
           module_record_export_value(record, field, key)
@@ -14142,6 +14146,10 @@ class ModulesController < ApplicationController
       *module_field_aliases(field)
     ].compact.uniq
     value = first_present_data(record, *keys)
+    # External Input's own dropdown only lists Users registered as Trainer for
+    # this JJ's TO -- when the real trainer isn't in that list, the name gets
+    # typed into the sibling "Other Trainer Name" box instead, so show that.
+    return record.data["external_input_other"] if field == "External Input" && value.blank?
     return approval_level_display_label(value) if field == "Approval Level"
     # Other/Seed Distribution/PAPL360 Target lists showed this field exactly as
     # saved -- some records had it typed as YYYY-MM-DD, others as DD-MM-YYYY, so
@@ -15598,7 +15606,7 @@ class ModulesController < ApplicationController
       "ics_block" => "ICS Name",
       "gram_name" => "Village Name",
       "fco_name" => "FCO Name",
-      "trainer_name" => "Trainer Name",
+      "trainer_name" => "Jeevika Jankar Name",
       "trainer_contact" => "Trainer Contact",
       "training_date" => "Training Date",
       "training_location" => "Training Location",
@@ -15613,6 +15621,7 @@ class ModulesController < ApplicationController
     }
 
     errors = missing_required_data_errors(data, required_fields)
+    errors << "Trainer Name ya Other Trainer Name mein se koi ek bharna zaroori hai." if data["external_input"].blank? && data["external_input_other"].blank?
     has_photo = data["photo_front_view"].present? ||
                 data["photo_back_view"].present? ||
                 data["photo_close_up_view"].present? ||
@@ -15907,7 +15916,12 @@ class ModulesController < ApplicationController
     return true if current_slug == "ics-to-mapping" && ["ICS Name", "FCO Name", "TO Name"].include?(field)
     return true if jeevika_jankar_transfer_field?(field)
     return false if current_slug == "training-topic-mapping" && ["Department", "Training Topic", "Training Subject"].include?(field)
-    return false if record_source_slug == "training-form" && ["Trainee Department", "FCO Name", "External Input", "PAPL Staff Name"].include?(field)
+    return false if record_source_slug == "training-form" && ["Trainee Department", "FCO Name", "PAPL Staff Name"].include?(field)
+    # "External Input" (Trainer Name) stays free text for every other login --
+    # only a JJ (VRP) filling their own form gets the TO-scoped Trainer dropdown
+    # (training_trainer_role_options).
+    return false if record_source_slug == "training-form" && field == "External Input" && !vrp_login_user?
+    return true if record_source_slug == "training-form" && field == "External Input" && vrp_login_user?
     return false if other_target_record_source? && field == "Department"
     return true if current_slug == "parent-office-add" && field == "Parent Office"
     return true if training_target_field?(field)
@@ -15927,6 +15941,7 @@ class ModulesController < ApplicationController
     return training_people_field_options(field) if training_people_field?(field)
     return training_activity_field_options(field) if training_activity_field?(field)
     return seed_distribution_target_field_options(field) if seed_distribution_target_field?(field)
+    return training_trainer_role_options if record_source_slug == "training-form" && field == "External Input" && vrp_login_user?
 
     source = field_sources[field]
     return [] unless ModuleRecord.table_exists?
@@ -16102,6 +16117,37 @@ class ModulesController < ApplicationController
     end
 
     values.map(&:to_s).map(&:strip).reject(&:blank?).uniq { |name| normalize_dashboard_text(name) }
+  end
+
+  # Separate, self-contained lookup for the Training Form's "Trainer Name"
+  # field (External Input), used only for a JJ (VRP) login. TrainingStaffScope
+  # above already does a similar job for Cluster Coordinator/Agronomist/PAPL
+  # Staff, but it scopes candidates by FCO (OFFICE_KEYS: fcoc/office_name/...).
+  # This one scopes by TO (Sub Office Name) instead: a User registered with
+  # Role "Trainer" under TO "Sausar" is offered to every JJ whose own TO
+  # (set via their CC) is also "Sausar" -- kept out of TrainingStaffScope so
+  # its existing FCO-based matching for the other three fields is untouched.
+  def training_trainer_role_options
+    vrp = current_vrp_record
+    jj_to_name = vrp&.to_name.to_s.strip
+    return [] if jj_to_name.blank?
+
+    normalized_to = normalize_dashboard_text(jj_to_name)
+    trainer_role_keys = %w[role role_name stakeholder_role user_management_role person_type]
+    # The Role Name master list itself has this role saved as "Traniner" (not
+    # "Trainer"), and every registered user picked it from that same list --
+    # matching only "trainer" found nobody. Accept both spellings.
+    trainer_role_pattern = /tran?iner/i
+    names = User.all.select do |user|
+      user.active? &&
+        trainer_role_keys.any? { |key| user[key].to_s.match?(trainer_role_pattern) } &&
+        normalize_dashboard_text(user.sub_office_name) == normalized_to
+    end.map(&:full_name)
+
+    # No "N/A" fallback option here -- Trainer Name/Other Trainer Name now
+    # require at least one to be filled, and selecting "N/A" would satisfy
+    # that check without actually naming anyone.
+    names.map(&:to_s).map(&:strip).reject(&:blank?).uniq { |name| normalize_dashboard_text(name) }
   end
 
   def current_vrp_creator_name(vrp)
@@ -17283,6 +17329,7 @@ class ModulesController < ApplicationController
 
     load_options = lambda do
       active_module_records_scope_for_all_modules
+        .where.not(module_slug: (@slug || current_slug))
         .where("data::jsonb ?| ARRAY[:generic_field_candidate_keys]::text[]",
           generic_field_candidate_keys: candidate_keys)
         .order(created_at: :desc)
@@ -17300,13 +17347,13 @@ class ModulesController < ApplicationController
     version = generic_field_options_data_version
     return @generic_field_options_cache[cache_key] = build_options.call(load_options.call) if version.blank?
 
-    shared_key = ["module-records/generic-field-options/v3", candidate_keys.sort]
+    shared_key = ["module-records/generic-field-options/v4", (@slug || current_slug).to_s, candidate_keys.sort]
     option_rows = DashboardQueryCache.fetch(shared_key, versions: [version]) { load_options.call }
     @generic_field_options_cache[cache_key] = build_options.call(option_rows)
   end
 
-  # Cross-request cache shares the candidate rows across forms. The current
-  # module is still excluded when each form builds its own option list.
+  # Invalidate cached dropdown candidates whenever module records change.
+  # Cache keys include the form whose records were excluded in SQL.
   def generic_field_options_data_version
     DashboardQueryCache.table_version(ModuleRecord)
   rescue StandardError => e

@@ -2356,7 +2356,7 @@
                   raw_sub_activities.is_a?(Array) ? raw_sub_activities : raw_sub_activities.to_s.split(/,\s*(?=\d+\.\s*)/)
                 end.map(&:to_s).map(&:strip).reject(&:blank?).uniq %>
                 <% training_edit_revision = training_edit_revision_for(record) if @slug == "training-form-list" %>
-                <tr<% if @slug == "training-form-list" && row_index >= 15 %> style="display: none;"<% end %>>
+                <tr<% if @slug == "training-form-list" && row_index >= 15 %> hidden<% end %>>
                   <% edit_slug = { "approval-list" => "approval-master", "access-control-list" => "access-control", "vrp-bill-list" => "vrp-bill-add", "jeevika-jankar-bill-list" => "jeevika-jankar-bill-process", "training-form-list" => "training-form", "seed-distribution-target-list" => "seed-distribution-target", "papl360-target-list" => "papl360-target", "other-target-list" => "other-target" }.fetch(@slug, @slug) %>
                   <td>
                     <div class="table-actions">
@@ -2828,6 +2828,14 @@
                 <input name="module_record[<%= field_key %>]" type="text" placeholder="Enter <%= field_label %>" value="<%= field_value %>" <%= "readonly" if @slug == "training-form" && ["FCO Name", "Trainee Department", "Trainer Name", "Trainer Contact"].include?(field) && current_app_user&.dig("record_type").to_s == "Vrp" %> <%= "data-user-management-role-input" if @slug == "role-management" && field == "User Management Role" %> <%= required_attr %>>
               <% end %>
             </label>
+            <% if @slug == "training-form" && field == "External Input" && module_select_field?(field) %>
+              <label class="training-field training-field--external_input_other">
+                <span>
+                  Other Trainer Name
+                </span>
+                <input name="module_record[external_input_other]" type="text" placeholder="Enter Other Trainer Name" value="<%= @record&.data&.[]('external_input_other') %>" data-training-trainer-other-input>
+              </label>
+            <% end %>
             <% if @slug == "training-form" && field == "Training Register Upload" %>
               <div class="training-section-heading">
                 <span class="training-section-number" aria-hidden="true">06</span>

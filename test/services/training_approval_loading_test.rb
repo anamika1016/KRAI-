@@ -1,6 +1,22 @@
 require "test_helper"
 
 class TrainingApprovalLoadingTest < ActiveSupport::TestCase
+  test "latest summaries retain newest decisions and only requested records" do
+    old = ModuleRecord.create!(module_slug: TrainingEditApproval::SLUG,
+      data: { "record_id" => "123", "status" => "Pending" })
+    latest = ModuleRecord.create!(module_slug: TrainingEditApproval::SLUG,
+      data: { "record_id" => "123", "status" => "Approved", "evidence" => ["x" * 100_000] })
+    ModuleRecord.create!(module_slug: TrainingEditApproval::SLUG,
+      data: { "record_id" => "456", "status" => "Pending" })
+
+    rows = TrainingEditApproval.latest_summaries_for_record_ids(["123", "123", nil])
+    assert_equal [latest.id], rows.map(&:id)
+    assert_equal({ "record_id" => "123", "status" => "Approved" }, rows.first.data)
+    assert rows.first.readonly?
+    assert_equal "Pending", old.reload.data["status"]
+    assert_empty TrainingEditApproval.latest_summaries_for_record_ids([])
+  end
+
   test "summary retains decisions and visibility without loading evidence or staff" do
     actor = { "id" => "81001", "record_type" => "User", "user_type" => "user" }
     data = { "status" => "Pending", "approval_role" => "agronomist", "step" => 0,

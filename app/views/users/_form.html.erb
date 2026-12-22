@@ -72,14 +72,14 @@
       <label>
         <span>Password <em>*</em></span>
         <div class="password-field">
-          <%= f.password_field :password, required: true, value: user.password, placeholder: "Enter Password", data: { password_toggle_input: true } %>
+          <%= f.password_field :password, required: true, value: user.password, placeholder: "Enter Password", autocomplete: "new-password", data: { password_toggle_input: true } %>
           <button type="button" class="password-eye-btn" data-password-toggle aria-label="Show password" title="Show password">&#128065;</button>
         </div>
       </label>
       <label>
         <span>Confirmed Password <em>*</em></span>
         <div class="password-field">
-          <input type="password" name="user[confirmed_password]" value="<%= user.password %>" required placeholder="Enter Confirmed Password" data-password-toggle-input>
+          <input type="password" name="user[confirmed_password]" value="<%= user.password %>" required placeholder="Enter Confirmed Password" autocomplete="new-password" data-password-toggle-input>
           <button type="button" class="password-eye-btn" data-password-toggle aria-label="Show password" title="Show password">&#128065;</button>
         </div>
       </label>

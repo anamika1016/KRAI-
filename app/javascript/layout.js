@@ -1787,6 +1787,64 @@ function initDeferredLayoutPage() {
       refreshPersonTypes();
     });
 
+    // Registering a Trainer only needs a name, login, and TO -- the location
+    // hierarchy and personal-contact fields below are for field-staff roles
+    // and were otherwise the slow part of adding a Trainer. Kept as its own
+    // listener (not folded into the cascade logic above) so it only ever
+    // toggles these fields and never touches the Stakeholder/Role cascade.
+    // The Role Name master list has this role saved as "Traniner", matching
+    // the same spelling the Training Form's Trainer Name dropdown accepts.
+    roleSelect?.addEventListener("change", () => {
+      const isTrainerRole = /tran?iner/i.test(roleSelect.value);
+      const optionalFieldNames = ["state", "district", "block", "gram_panchayat", "village", "full_address", "pincode", "gender", "email", "mobile_no"];
+      optionalFieldNames.forEach((name) => {
+        const field = formShell.querySelector(`[name="user[${name}]"]`);
+        if (!field) return;
+        if (isTrainerRole) {
+          field.removeAttribute("required");
+          field.dataset.trainerOptionalHint = "true";
+        } else if (field.dataset.trainerOptionalHint === "true") {
+          delete field.dataset.trainerOptionalHint;
+        }
+      });
+
+      if (!isTrainerRole) return;
+
+      const userTypeSelect = formShell.querySelector('[name="user[user_type]"]');
+      if (userTypeSelect) userTypeSelect.value = "User";
+
+      const passwordField = formShell.querySelector('[name="user[password]"]');
+      const confirmedPasswordField = formShell.querySelector('[name="user[confirmed_password]"]');
+      if (passwordField) passwordField.value = "123456";
+      if (confirmedPasswordField) confirmedPasswordField.value = "123456";
+    });
+
+    // Stakeholder Person Type ("Traniner") is picked before Role in the
+    // cascade, and maps to exactly one Role -- auto-select it instead of
+    // making the user open the Role dropdown just to pick the one option
+    // that was already implied by their Stakeholder Person Type choice.
+    stakeholderRoleSelect?.addEventListener("change", () => {
+      if (!roleSelect || !/tran?iner/i.test(stakeholderRoleSelect.value)) return;
+
+      const trainerRoleOption = Array.from(roleSelect.options).find((option) => /tran?iner/i.test(option.value));
+      if (!trainerRoleOption) return;
+
+      roleSelect.value = trainerRoleOption.value;
+      roleSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+
+    // Stakeholder Category only ever has one real, mapped value (PAPL) in
+    // practice -- auto-select it on load for every registration so Stakeholder
+    // Person Type/Role options (which are filtered by it) are available right
+    // away, without making every registration start with a manual pick here.
+    if (stakeholderSelect && !stakeholderSelect.value) {
+      const paplOption = Array.from(stakeholderSelect.options).find((option) => option.value === "PAPL");
+      if (paplOption) {
+        stakeholderSelect.value = "PAPL";
+        stakeholderSelect.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+    }
+
     refreshStakeholderRoles();
     refreshRoles();
     refreshRoleNames();
@@ -2698,9 +2756,12 @@ function initDeferredLayoutPage() {
 	      const term = (farmerSearchInput?.value || "").trim().toLowerCase();
 	      const items = Array.from(farmerList.querySelectorAll(".vrp-ics-farmer-item"));
 	      let visibleCount = 0;
-	      items.forEach((item) => {
-	        const visible = !term || item.innerText.toLowerCase().includes(term);
-	        item.hidden = !visible;
+	      // Finish layout-dependent reads before hiding rows. Interleaving
+	      // innerText reads with hidden writes forces layout for each farmer.
+	      const matches = items.map((item) => !term || item.innerText.toLowerCase().includes(term));
+	      items.forEach((item, index) => {
+	        const visible = matches[index];
+	        if (item.hidden === visible) item.hidden = !visible;
 	        if (visible) visibleCount += 1;
 	      });
 	      if (farmerSearchEmpty) farmerSearchEmpty.hidden = visibleCount > 0 || !items.length;
@@ -3087,6 +3148,18 @@ function initDeferredLayoutPage() {
         event.preventDefault();
         window.alert("Sub Major Work Indicator select karein. Pehle Month, ICS, Gram aur Main Major Work Indicator chunein.");
         (subActivityChips || subActivitySelect).scrollIntoView({ block: "center", behavior: "smooth" });
+        return;
+      }
+
+      // Trainer Name's own dropdown only lists Users registered under this JJ's
+      // TO; the sibling Other box covers names not in that list. Neither is
+      // marked required on its own, so enforce "at least one" here instead.
+      const externalInputField = event.currentTarget.querySelector('[name="module_record[external_input]"]');
+      const externalInputOtherField = event.currentTarget.querySelector('[name="module_record[external_input_other]"]');
+      if (externalInputField && !externalInputField.value && !externalInputOtherField?.value) {
+        event.preventDefault();
+        window.alert("Trainer Name ya Other Trainer Name mein se koi ek bharna zaroori hai.");
+        (externalInputOtherField || externalInputField).scrollIntoView({ block: "center", behavior: "smooth" });
         return;
       }
 
@@ -4468,9 +4541,12 @@ function initDeferredLayoutPage() {
       const items = Array.from(farmerList.querySelectorAll(".vrp-ics-farmer-item"));
       let visibleCount = 0;
 
-      items.forEach((item) => {
-        const visible = !term || item.innerText.toLowerCase().includes(term);
-        item.hidden = !visible;
+      // Read rendered text in one pass before any visibility changes, avoiding
+      // a forced layout for every farmer when the search text changes.
+      const matches = items.map((item) => !term || item.innerText.toLowerCase().includes(term));
+      items.forEach((item, index) => {
+        const visible = matches[index];
+        if (item.hidden === visible) item.hidden = !visible;
         if (visible) visibleCount += 1;
       });
 
@@ -4522,7 +4598,6 @@ function initDeferredLayoutPage() {
           if (farmerDialog?.open) renderDialogFarmers();
         });
       });
-      updateTargetFarmerCount();
     };
 
     const loadTargetData = async () => {
@@ -5393,7 +5468,7 @@ function initDeferredLayoutPage() {
     // Read rendered text before writing attributes, so large lists do not
     // alternate layout reads and DOM writes once for every table row.
     const emptyRows = rows.filter((row) => {
-      const rowText = table.id === "training_form_list_table" ? row.textContent : row.innerText;
+      const rowText = (table.id === "training_form_list_table" || table.dataset.fastOpenTable === "true") ? row.textContent : row.innerText;
       return row.children.length === 1 || rowText.toLowerCase().includes("no records");
     });
     emptyRows.forEach((row) => { row.dataset.emptyRow = "true"; });
@@ -7527,34 +7602,40 @@ function initDeferredLayoutPage() {
     };
 
     let languageApplying = false;
-	    const applyLanguage = (language, root = document.body) => {
-      languageApplying = true;
-	      document.documentElement.lang = language;
+    let languageApplyVersion = 0;
+    const applyLanguage = (language, root = document.body) => {
+      const version = ++languageApplyVersion;
+      document.documentElement.lang = language;
       document.title = replaceVrpUiText(document.title);
       languageButtons.forEach((button) => {
         button.classList.toggle("active", button.dataset.languageOption === language);
       });
-
-      if (language === "en" && !window.__vrpHadNonEnglishLanguage) {
-        root.querySelectorAll("*").forEach((element) => {
-          translateAttributes(element, language);
-          element.childNodes.forEach((node) => {
-            if (node.nodeType === Node.TEXT_NODE) translateTextNode(node, language);
-          });
-        });
-        languageApplying = false;
-        return;
-      }
       if (language !== "en") window.__vrpHadNonEnglishLanguage = true;
 
-      root.querySelectorAll("*").forEach((element) => {
-        translateAttributes(element, language);
-        element.childNodes.forEach((node) => {
-          if (node.nodeType === Node.TEXT_NODE) translateTextNode(node, language);
-        });
-      });
-      languageApplying = false;
-	    };
+      // Large lists contain tens of thousands of nodes. Yield between batches
+      // so translation/label normalization cannot monopolize the browser thread.
+      const elements = root.querySelectorAll("*");
+      let index = 0;
+      const applyBatch = () => {
+        if (version !== languageApplyVersion || !root.isConnected) return;
+        languageApplying = true;
+        try {
+          const deadline = performance.now() + 8;
+          do {
+            const element = elements[index++];
+            if (!element) break;
+            translateAttributes(element, language);
+            element.childNodes.forEach((node) => {
+              if (node.nodeType === Node.TEXT_NODE) translateTextNode(node, language);
+            });
+          } while (index < elements.length && performance.now() < deadline);
+        } finally {
+          languageApplying = false;
+        }
+        if (index < elements.length) window.setTimeout(applyBatch, 0);
+      };
+      applyBatch();
+    };
 
       window.__vrpApplyLanguage = applyLanguage;
 
@@ -7746,10 +7827,19 @@ const queueBootLayoutPage = () => {
   if (window.__vrpBootQueued) return;
 
   window.__vrpBootQueued = true;
-  window.requestAnimationFrame(() => {
+  let alreadyBooted = false;
+  const runBoot = () => {
+    if (alreadyBooted) return;
+    alreadyBooted = true;
     window.__vrpBootQueued = false;
     bootLayoutPage();
-  });
+  };
+  // requestAnimationFrame never fires while the tab is hidden/backgrounded,
+  // which left every cascading dropdown on a page opened in a background tab
+  // (Office -> Sub Office, Stakeholder -> Role, etc.) permanently unbound.
+  // A setTimeout fallback still runs in hidden tabs, so race the two.
+  setTimeout(runBoot, 50);
+  window.requestAnimationFrame?.(runBoot);
 };
 
 document.addEventListener("turbo:load", queueBootLayoutPage);

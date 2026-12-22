@@ -118,6 +118,19 @@ class TrainingEditApproval
   # Lists and badges need routing metadata, not image evidence or training snapshots.
   # Projected revisions are read-only; routing and decisions use complete records.
   def self.summary_scope(scope = ModuleRecord.where(module_slug: SLUG), latest_per_record: false)
+    # Keep identity/status filters in the indexed source query, then parse each
+    # matching text snapshot once before extracting the small summary fields.
+    parsed = scope.except(:select, :order).select(
+      :id, :module_slug, :created_at, :updated_at,
+      Arel.sql("module_records.data::jsonb AS data")
+    )
+    source_order = scope.order_values
+    scope = ModuleRecord.unscoped.from(Arel.sql(<<~SQL.squish))
+      (WITH parsed_training_summaries AS MATERIALIZED (#{parsed.to_sql})
+       SELECT * FROM parsed_training_summaries) module_records
+    SQL
+    scope = scope.order(*source_order) if source_order.any?
+
     projection = <<~SQL.squish
       jsonb_strip_nulls(jsonb_build_object(
         'record_id', module_records.data::jsonb -> 'record_id',
@@ -172,16 +185,30 @@ class TrainingEditApproval
         'approval_role', module_records.data::jsonb -> 'approval_role'
       ))::text AS data
     SQL
-    # A single indexed scan over matching revision IDs avoids one lateral
-    # index probe per visible training form on large lists.
+    # Materialize the JSON cast once per selected revision. data is text and
+    # can contain megabytes of evidence; casting separately for each summary
+    # key reparses the entire snapshot for every key.
     sql = <<~SQL
-      SELECT DISTINCT ON (module_records.data::jsonb ->> 'record_id')
-             module_records.id, module_records.module_slug,
+      WITH parsed_requests AS MATERIALIZED (
+        SELECT id, module_slug, created_at, updated_at, data::jsonb AS data
+        FROM module_records
+        WHERE module_slug = #{connection.quote(SLUG)}
+        #{"AND data::jsonb ->> 'record_id' = #{connection.quote(ids.first)}" if ids.one?}
+      ), latest_revision_ids AS MATERIALIZED (
+        SELECT DISTINCT ON (data ->> 'record_id') id,
+               data ->> 'record_id' AS record_id
+        FROM parsed_requests
+        WHERE data ->> 'record_id' = ANY(ARRAY[#{visible_ids}]::text[])
+        ORDER BY data ->> 'record_id', id DESC
+      ), parsed_revisions AS MATERIALIZED (
+        SELECT revisions.*, latest_revision_ids.record_id
+        FROM latest_revision_ids
+        JOIN parsed_requests revisions ON revisions.id = latest_revision_ids.id
+      )
+      SELECT module_records.id, module_records.module_slug,
              module_records.created_at, module_records.updated_at, #{projection}
-      FROM module_records
-      WHERE module_records.module_slug = #{connection.quote(SLUG)}
-        AND module_records.data::jsonb ->> 'record_id' = ANY(ARRAY[#{visible_ids}]::text[])
-      ORDER BY module_records.data::jsonb ->> 'record_id', module_records.id DESC
+      FROM parsed_revisions module_records
+      ORDER BY module_records.record_id
     SQL
 
     ModuleRecord.find_by_sql(sql).each(&:readonly!)
@@ -316,7 +343,9 @@ class TrainingEditApproval
         .where("COALESCE(data::jsonb ->> 'approval_role', '') <> 'agronomist'")
     end
 
-    candidate_scopes.flat_map { |candidate_scope| summary_scope(candidate_scope).to_a }
+    # Keep each indexed identity path, but fetch them in one database round trip.
+    sql = candidate_scopes.map { |candidate_scope| "(#{summary_scope(candidate_scope).to_sql})" }.join(" UNION ALL ")
+    ModuleRecord.find_by_sql(sql).each(&:readonly!)
       .uniq(&:id)
       .sort_by(&:id)
       .reverse
